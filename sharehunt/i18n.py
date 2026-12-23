@@ -59,7 +59,7 @@ _TR = {
     "Open in remote desktop": "Uzak masaüstünde aç",
     "Open in browser": "Tarayıcıda aç",
     # Status bar
-    "Ready (example data)": "Hazır (örnek veri)",
+    "Ready — enter an IP range and start a scan": "Hazır — bir IP aralığı girip taramayı başlatın",
     "Enter a valid IP, subnet or range": "Geçerli bir IP, subnet veya aralık yaz",
     "Stopping…": "Durduruluyor…",
     "No resolvable targets: ": "Çözülebilen hedef yok: ",
@@ -75,7 +75,6 @@ _TR = {
     "line": "satır",
     "This service can't be opened here; copy the command and use it in a terminal":
         "Bu servis buradan açılmaz, komutu kopyalayıp terminalde kullan",
-    "Not opened (example data): ": "Örnek veri olduğu için açılmadı: ",
     "Couldn't open: ": "Açılamadı: ",
     "Copied: ": "Kopyalandı: ",
     "Exported: ": "Dışa aktarıldı: ",
@@ -87,7 +86,7 @@ _TR = {
     "share": "paylaşım",
     "web": "web",
     "service": "servis",
-    # Access texts (engine + example data)
+    # Access texts (scan engine)
     "Read": "Okuma",
     "Denied": "Reddedildi",
     "Public": "Herkese açık",

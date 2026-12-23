@@ -4,6 +4,7 @@ import pytest
 
 from sharehunt import i18n, results, settings, targets
 from sharehunt.results import Host, Share
+from sample_data import SAMPLE
 
 
 @pytest.fixture(autouse=True)
@@ -73,7 +74,7 @@ def test_remote_name_escaped_in_command_and_address():
 
 
 def test_filter_results():
-    s = results.filter_results(results.SAMPLE, {"SMB", "NFS"}, True)
+    s = results.filter_results(SAMPLE, {"SMB", "NFS"}, True)
     assert [(h.ip, len(h.shares)) for h in s] == [("10.0.0.12", 2), ("10.0.0.20", 1)]
 
 
@@ -129,7 +130,7 @@ def test_settings_that_narrow_smb_coverage_are_reported(idx, protection, ports, 
 
 
 def test_db_and_rdp_count_as_service_and_filter():
-    db = next(h for h in results.SAMPLE if h.name == "DB01")
+    db = next(h for h in SAMPLE if h.name == "DB01")
     assert results.summary(db.shares) == "3 service"
     assert [s.service for s in results.filter_results([db], {"DB"}, False)[0].shares] == ["MSSQL", "REDIS"]
     assert [s.service for s in results.filter_results([db], {"DB", "RDP"}, True)[0].shares] == ["REDIS"]
@@ -156,7 +157,7 @@ def test_db_port_may_be_blank(tmp_path, monkeypatch):
 
 
 def test_smtp_and_mail_split():
-    h = next(h for h in results.SAMPLE if h.name == "MAIL01")
+    h = next(h for h in SAMPLE if h.name == "MAIL01")
     smtp = [s for s in h.shares if s.group == "SMTP"]
     assert len(smtp) == 3
     assert [s.group for s in h.shares] == ["SMTP", "SMTP", "SMTP", "POP3", "IMAP"]
@@ -171,14 +172,14 @@ def test_smtp_and_mail_split():
 
 
 def test_mysql_and_postgresql_sample():
-    h = next(h for h in results.SAMPLE if h.name == "db02")
+    h = next(h for h in SAMPLE if h.name == "db02")
     assert [results.command(h, s) for s in h.shares] == [
         "mysql -h 10.0.0.41 -P 3306 -p", "psql -h 10.0.0.41 -p 5432"]
     assert len(results.filter_results([h], {"DB"}, False)[0].shares) == 2 and not results.filter_results([h], {"DB"}, True)
 
 
 def test_new_protocols_kind_group_command():
-    hosts = {h.name: h for h in results.SAMPLE}
+    hosts = {h.name: h for h in SAMPLE}
     depo = hosts["depo"]
     assert results.summary(depo.shares) == "3 share, 1 service"  # AFP,S3,TFTP shares; iSCSI service
     kinds = {s.service: s.kind for s in depo.shares}
@@ -195,7 +196,7 @@ def test_new_protocols_kind_group_command():
 def test_every_schema_section_is_a_filter():
     # SCHEMA[1:] keys must match the filter values (no hidden protocol left)
     keys = {b[0].upper() for b in settings.SCHEMA[1:]}
-    for h in results.SAMPLE:
+    for h in SAMPLE:
         for s in h.shares:
             assert s.group in keys, (s.service, s.group)
 
@@ -221,5 +222,5 @@ def test_group_by_splits_into_subnets_and_sorts():
 
 
 def test_group_by_sample_data_two_groups():
-    groups = results.group_by(results.SAMPLE)
+    groups = results.group_by(SAMPLE)
     assert [e for e, _ in groups] == ["10.0.0.0/24", "10.0.5.0/24"]

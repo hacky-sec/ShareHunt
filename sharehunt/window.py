@@ -54,7 +54,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="ShareHunt", default_width=860, default_height=580)
         self.cfg, self.creds = settings.load(), Credentials()
-        self.hosts, self.sample, self.collapsed = results.SAMPLE, True, set()
+        self.hosts, self.collapsed = [], set()
         self.scan = None
         style = Gtk.CssProvider()
         style.load_from_data(CSS.encode())
@@ -154,7 +154,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         bottom = Gtk.Box()
         bottom.add_css_class("status")
-        self.status = Gtk.Label(label=t("Ready (example data)"), xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
+        self.status = Gtk.Label(label=t("Ready — enter an IP range and start a scan"), xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
         self.counter = Gtk.Label()
         for e in (self.status, self.counter):
             e.add_css_class("dim-label")
@@ -381,9 +381,6 @@ class MainWindow(Gtk.ApplicationWindow):
         if self._open_label(s[1]) is None:
             self.status.set_text(t("This service can't be opened here; copy the command and use it in a terminal"))
             return
-        if self.sample:
-            self.status.set_text(t("Not opened (example data): ") + results.address(*s))
-            return
         Gio.AppInfo.launch_default_for_uri_async(results.address(*s), None, None, self._open_done)
 
     def _open_done(self, _k, result):
@@ -430,7 +427,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if not ips:
             self.status.set_text(t("No resolvable targets: ") + ", ".join(unresolved[:5]))
             return
-        self.hosts, self.sample, self.collapsed = [], False, set()
+        self.hosts, self.collapsed = [], set()
         self.refresh()
         self._tail = ("" if not unresolved else f" ({len(unresolved)} " + t("names unresolved") + ")")
         self._set_scan_button(True)
