@@ -52,7 +52,7 @@ Architecture: all
 Maintainer: ShareHunt authors <sharehunt@localhost>
 Section: net
 Priority: optional
-Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1
+Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-4.0 (>= 4.10), gir1.2-adw-1
 Recommends: smbclient, nfs-common
 Suggests: curl, rsync, openssh-client, tnftp | ftp, redis-tools, default-mysql-client, postgresql-client, snmp, ldap-utils
 Replaces: paylasim-tarayici

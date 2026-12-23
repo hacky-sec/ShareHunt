@@ -47,11 +47,11 @@ without running a dozen separate commands.
 ## Install (Debian / Ubuntu)
 
 ```bash
-sudo apt install ./sharehunt_1.0_all.deb
+sudo apt install ./sharehunt_1.1_all.deb
 ```
 
 This installs the `sharehunt` command and a **ShareHunt** entry in your application menu.
-Core dependencies (`python3-gi`, GTK4, libadwaita) are pulled in automatically; the scan
+Core dependencies (`python3-gi`, GTK 4.10 or later, libadwaita) are pulled in automatically; the scan
 engine recommends `smbclient` and `nfs-common`.
 
 Then launch it from the menu, or:
@@ -109,7 +109,7 @@ The full design and the per-protocol decisions are in
 
 ## Build from source
 
-Requires Python 3.10+, PyGObject, GTK 4 and libadwaita.
+Requires Python 3.10+, PyGObject, GTK 4.10 or later, and libadwaita.
 
 ```bash
 # run the tests
