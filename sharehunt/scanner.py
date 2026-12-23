@@ -6,6 +6,7 @@ written to disk.
 """
 import concurrent.futures
 import os
+import random
 import re
 import shutil
 import socket
@@ -278,10 +279,19 @@ class Scan:
         except Exception:
             return True
 
+    def _throttle(self):
+        """Stealth pacing: wait delay (± jitter) ms before touching the next host.
+        Uses the stop event so a running scan can still be cancelled during the wait."""
+        g = self.settings.get("general", {})
+        delay, jitter = g.get("delay", 0) or 0, g.get("jitter", 0) or 0
+        if delay or jitter:
+            self._stop.wait(max(0.0, (delay + random.uniform(-jitter, jitter)) / 1000.0))
+
     def _host(self, ip, plan):
         done, shares = set(), []
         if self._stop.is_set():
             return Host(ip)
+        self._throttle()
         # Ping sweep is opt-in (off by default): no ICMP is sent unless the user enables it,
         # so a host that blocks or ignores ICMP is still port-scanned.
         if self.settings.get("general", {}).get("ping_first") and not self._alive(ip):

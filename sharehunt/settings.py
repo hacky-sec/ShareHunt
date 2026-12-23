@@ -52,6 +52,8 @@ SCHEMA = [
         ("Scan", [_n("concurrency", "Hosts scanned at once", 32, 1, 128),
                   _n("port_concurrency", "Ports scanned at once (total)", 48, 1, 256),
                   _b("ping_first", "Ping sweep first (skip hosts that don't respond)", False)]),
+        ("Stealth", [_n("delay", "Delay between hosts (ms)", 0, 0, 10000),
+                     _n("jitter", "Random jitter ± (ms)", 0, 0, 10000)]),
         ("Results", [_b("show_empty", "Show hosts with no shares", False),
                      _s("export_format", "Export format", "CSV", "JSON")]),
         ("Interface", [_s("language", "Dil / Language", *i18n.LANGUAGES)])]),

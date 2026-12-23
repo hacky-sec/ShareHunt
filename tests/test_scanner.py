@@ -122,6 +122,49 @@ def test_ping_sweep_is_off_by_default():
     assert settings.defaults()["general"]["ping_first"] is False
 
 
+def test_stealth_delay_defaults_zero():
+    g = settings.defaults()["general"]
+    assert g["delay"] == 0 and g["jitter"] == 0
+
+
+class _FakeStop:
+    def __init__(self):
+        self.waited = []
+        self._set = False
+    def is_set(self):
+        return self._set
+    def wait(self, seconds):
+        self.waited.append(seconds)
+        return False
+
+
+def test_throttle_off_by_default_does_not_wait():
+    t = _empty_scan()
+    t._stop = _FakeStop()
+    t._throttle()
+    assert t._stop.waited == []  # delay 0, jitter 0 -> no wait
+
+
+def test_throttle_waits_delay_in_seconds(monkeypatch):
+    monkeypatch.setattr(scanner.random, "uniform", lambda a, b: 0)  # no jitter noise
+    a = settings.defaults(); a["general"]["delay"] = 250
+    t = scanner.Scan([], a, None, lambda *x: None, lambda *x: None, lambda *x: None)
+    t._stop = _FakeStop()
+    t._throttle()
+    assert t._stop.waited == [0.25]  # 250 ms -> 0.25 s
+
+
+def test_throttle_wait_never_negative(monkeypatch):
+    monkeypatch.setattr(scanner.random, "uniform", lambda a, b: b)  # jitter at its max negative swing via -jitter..jitter
+    a = settings.defaults(); a["general"]["delay"] = 10; a["general"]["jitter"] = 500
+    t = scanner.Scan([], a, None, lambda *x: None, lambda *x: None, lambda *x: None)
+    t._stop = _FakeStop()
+    # uniform returns +500 here; delay+jitter = 510 ms -> 0.51 s (positive); check the clamp path too
+    monkeypatch.setattr(scanner.random, "uniform", lambda a, b: -1000)  # force very negative
+    t._throttle()
+    assert t._stop.waited == [0.0]  # clamped at 0, never a negative sleep
+
+
 def test_ping_off_scans_without_pinging(monkeypatch):
     # Default (ping off): _alive is never called; every host is port-scanned.
     monkeypatch.setattr(scanner, "_tcp_open", lambda ip, port, timeout, retries=0: port == 445)
