@@ -51,7 +51,7 @@ SCHEMA = [
     ("general", "General", "preferences-system-symbolic", True, [
         ("Scan", [_n("concurrency", "Hosts scanned at once", 32, 1, 128),
                   _n("port_concurrency", "Ports scanned at once (total)", 48, 1, 256),
-                  _b("ping_dead", "Also try hosts that don't answer ping")]),
+                  _b("ping_first", "Ping sweep first (skip hosts that don't respond)", False)]),
         ("Results", [_b("show_empty", "Show hosts with no shares", False),
                      _s("export_format", "Export format", "CSV", "JSON")]),
         ("Interface", [_s("language", "Dil / Language", *i18n.LANGUAGES)])]),

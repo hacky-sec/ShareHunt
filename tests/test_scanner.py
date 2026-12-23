@@ -118,6 +118,43 @@ def test_port_concurrency_default():
     assert settings.defaults()["general"]["port_concurrency"] == 48
 
 
+def test_ping_sweep_is_off_by_default():
+    assert settings.defaults()["general"]["ping_first"] is False
+
+
+def test_ping_off_scans_without_pinging(monkeypatch):
+    # Default (ping off): _alive is never called; every host is port-scanned.
+    monkeypatch.setattr(scanner, "_tcp_open", lambda ip, port, timeout, retries=0: port == 445)
+    monkeypatch.setattr(scanner, "_resolve_name", lambda ip: "h")
+    monkeypatch.setattr(scanner.Scan, "_enum", lambda self, ip, s, p, tls: [scanner.Share("x", s, "Read", True, int(p))])
+    pinged = {"n": 0}
+    monkeypatch.setattr(scanner.Scan, "_alive", lambda self, ip: pinged.__setitem__("n", pinged["n"] + 1) or True)
+    t = _scan_of(_fast_cfg())  # _fast_cfg leaves ping_first at its default (False)
+    plan = [e for e in scanner.port_plan(t.settings) if not e[3]]
+    h = t._host("10.0.0.9", plan)
+    assert pinged["n"] == 0 and h.shares  # no ping, host scanned
+
+
+def test_ping_on_skips_hosts_that_dont_respond(monkeypatch):
+    monkeypatch.setattr(scanner, "_tcp_open", lambda ip, port, timeout, retries=0: True)
+    monkeypatch.setattr(scanner, "_resolve_name", lambda ip: "h")
+    monkeypatch.setattr(scanner.Scan, "_enum", lambda self, ip, s, p, tls: [scanner.Share("x", s, "Read", True, int(p))])
+    cfg = _fast_cfg(); cfg["general"]["ping_first"] = True
+    # Dead host: _alive False -> no port scan, empty result
+    monkeypatch.setattr(scanner.Scan, "_alive", lambda self, ip: False)
+    t = _scan_of(cfg)
+    plan = [e for e in scanner.port_plan(t.settings) if not e[3]]
+    assert t._host("10.0.0.9", plan).shares == []
+    # Live host: _alive True -> scanned normally
+    monkeypatch.setattr(scanner.Scan, "_alive", lambda self, ip: True)
+    assert t._host("10.0.0.9", plan).shares
+
+
+def test_alive_fails_open_without_ping_binary(monkeypatch):
+    monkeypatch.setattr(scanner.shutil, "which", lambda name: None)
+    assert _empty_scan()._alive("10.0.0.9") is True
+
+
 def test_host_returns_open_ports_in_plan_order(monkeypatch):
     # Treat only a few ports as "open"; order after parallel scan must keep plan order.
     open_ = {445, 80, 3306}

@@ -267,9 +267,24 @@ class Scan:
         except (TypeError, ValueError):
             return 0
 
+    def _alive(self, ip):
+        """One ICMP echo via the system ping; True if it replies. No ping binary -> treat as alive."""
+        if not shutil.which("ping"):
+            return True
+        try:
+            r = subprocess.run(["ping", "-n", "-c", "1", "-W", "1", ip],
+                               capture_output=True, timeout=4)
+            return r.returncode == 0
+        except Exception:
+            return True
+
     def _host(self, ip, plan):
         done, shares = set(), []
         if self._stop.is_set():
+            return Host(ip)
+        # Ping sweep is opt-in (off by default): no ICMP is sent unless the user enables it,
+        # so a host that blocks or ignores ICMP is still port-scanned.
+        if self.settings.get("general", {}).get("ping_first") and not self._alive(ip):
             return Host(ip)
         tcp = [e for e in plan if not e[3]]
         udp = [e for e in plan if e[3]]

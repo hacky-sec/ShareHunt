@@ -151,7 +151,7 @@ _TR = {
     # Field labels
     "Hosts scanned at once": "Aynı anda taranan makine",
     "Ports scanned at once (total)": "Aynı anda taranan port (toplam)",
-    "Also try hosts that don't answer ping": "Ping'e yanıt vermeyenleri de dene",
+    "Ping sweep first (skip hosts that don't respond)": "Önce ping taraması (yanıt vermeyeni atla)",
     "Show hosts with no shares": "Paylaşımı olmayan makineleri göster",
     "Export format": "Dışa aktarma biçimi",
     "Ports": "Portlar",
