@@ -1,13 +1,13 @@
 #!/bin/sh
 # Builds dist/sharehunt_<version>_all.deb from the source tree.
-# Needs: dpkg-deb, fakeroot. Version is read from sharehunt/__init__.py (SURUM).
+# Needs: dpkg-deb, fakeroot. Version is read from sharehunt/__init__.py (VERSION).
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 cd "$ROOT"
 
-VER=$(python3 -c "import re; print(re.search(r'SURUM *= *\"([^\"]+)\"', open('sharehunt/__init__.py').read()).group(1))")
+VER=$(python3 -c "import re; print(re.search(r'VERSION *= *\"([^\"]+)\"', open('sharehunt/__init__.py').read()).group(1))")
 PKG="sharehunt"
 B="build/${PKG}_${VER}"
 

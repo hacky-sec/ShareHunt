@@ -1,224 +1,178 @@
-# Paylaşım tarayıcı: tasarım notları
+# ShareHunt: design notes
 
-Durum: ana ekran ve Seçenekler onaylandı; ikisi de örnek veriyle yazıldı.
-Tarama motoru yazılmadı.
+## Purpose
 
-## Amaç
+See, in a single window, the SMB, NFS and FTP shares (and many other services)
+left open on an authorized internal test. A desktop app with its own window on
+Ubuntu; it does not run in a browser.
 
-Yetkili iç testlerde açık kalmış SMB, NFS ve FTP paylaşımlarını tek pencerede
-görmek. Ubuntu'da kendi penceresiyle çalışan masaüstü uygulaması; tarayıcıda
-çalışmaz.
+## Approaches
 
-## Yaklaşımlar
+- **Chosen: GTK4/libadwaita desktop app.** Looks native on Ubuntu.
+- Terminal UI: works over SSH too, but doesn't give the wanted window feel.
+- Web UI: the user did not want it to run in a browser.
 
-- **Seçilen: GTK4/libadwaita masaüstü uygulaması.** Ubuntu'da yerel görünür.
-- Terminal arayüzü: SSH üzerinden de çalışır, ama istenen pencere hissini vermez.
-- Web arayüzü: kullanıcı tarayıcıda çalışmasını istemedi.
+## Main window
 
-## Ana ekran (onaylandı)
+SoftPerfect Network Scanner layout, top to bottom:
 
-SoftPerfect Network Scanner düzeni, yukarıdan aşağıya:
+1. Menu: File, Settings, Help
+2. IP range field, start scan, credentials, export
+3. Filters: per-protocol, only accessible; collapse/expand all
+4. Tree table: subnet group → host → its shares. Columns: IP/share, name,
+   service, access
+5. Status bar: status, host and share counts
 
-1. Menü: Dosya, Seçenekler, Yardım
-2. IP aralığı alanı, taramayı başlat, kimlik bilgileri, dışa aktar
-3. Filtreler: SMB, NFS, FTP, sadece erişilebilir; tümünü daralt/genişlet
-4. Ağaç tablo: makine satırı, altında paylaşımları. Sütunlar: IP/paylaşım, ad,
-   servis, erişim
-5. Durum çubuğu: durum, makine ve paylaşım sayısı
+Each share row has three icons on the right: open in file manager, copy address,
+copy command. There is no separate area at the bottom for them.
 
-Her paylaşım satırının sağında üç simge durur: dosya yöneticisinde aç, adresi
-kopyala, komutu kopyala. Bunlar için altta ayrı bir alan yoktur.
+## Loading targets from a file
 
-## Hedefleri dosyadan alma
+- Targets are read from a `.txt` file.
+- Single IP and subnet are supported: `10.0.0.5`, `10.0.0.0/24`
+- Targets may be one per line or comma-separated, mixed too.
+- Semicolon, space and tab also count as separators.
+- Ranges are accepted: `10.0.5.10-50`
+- Empty lines and `#` comments are skipped.
+- Duplicate targets are taken once.
+- An invalid entry does not reject the whole file; it is shown with its line
+  number and the valid ones load. The IP range field reads with the same rules.
+- Next to the field is a file icon. After selecting, the file name and target
+  count are shown; the scan does not start on its own.
 
-İstenen:
-
-- `.txt` dosyasından hedef okunur.
-- Tek IP ve subnet desteklenir: `10.0.0.5`, `10.0.0.0/24`
-- Hedefler alt alta veya virgülle ayrılmış olabilir, ikisi karışık da olabilir.
-
-Öneri (kullanıcı düzeltebilir):
-
-- Noktalı virgül, boşluk ve sekme de ayırıcı sayılır.
-- Aralık da kabul edilir: `10.0.5.10-50`
-- Boş satırlar ve `#` ile başlayan açıklamalar atlanır.
-- Tekrar eden hedefler bir kez alınır.
-- Geçersiz girdi dosyanın tamamını reddettirmez; satır numarasıyla gösterilir,
-  geçerli olanlar yüklenir.
-- IP aralığı alanı da aynı kurallarla okunur.
-- Alanın yanında bir dosya simgesi olur. Seçimden sonra dosya adı ve hedef
-  sayısı gösterilir; tarama kendiliğinden başlamaz.
-
-Örnek:
+Example:
 
 ```
-# merkez ofis
+# head office
 10.0.0.0/24
 10.0.1.5, 10.0.1.6
 10.0.5.10-50
 ```
 
-## Seçenekler penceresi (onaylandı)
+## Settings window
 
-SoftPerfect Network Scanner tarzı klasik pencere: solda kategori listesi, sağda
-sık yerleşimli gruplar, altta Varsayılan, Vazgeç, Tamam. Kapsam kartı yoktur.
+Classic SoftPerfect-style window: category list on the left, compact groups on
+the right, Default / Cancel / OK at the bottom.
 
-- Genel: aynı anda taranan makine (32), ping'e yanıt vermeyenleri de dene
-  (açık), paylaşımı olmayan makineleri göster (kapalı), dışa aktarma biçimi (CSV)
-- SMB, varsayılanlar en geniş uyumluluğa göre:
-  - Portlar: 445 ve 139, eklenebilir. Sırayla denenir, aynı paylaşım iki kez
-    listelenmez.
-  - Windows sürümleri: Tümü (varsayılan, SMB1 - 3.1.1), 2008+, 2012+, 2016+. Üst
-    sınır hep en yenidir. Kapsamı daraltan ayarlar pencerede yazılır. Önce SMB 2.0-3.1.1, yalnızca anlaşma olmazsa SMB1 denenir.
-  - Koruma: otomatik (varsayılan), imzalama zorunlu, şifreleme zorunlu
-  - Oturum: verilen hesap, misafir, anonim. Verilen hesap makine başına bir kez
-    denenir.
-  - Bekleme 5 sn, yanıtsız bağlantıyı yeniden deneme 1
-  - Yönetim paylaşımları (açık), yazıcılar (kapalı)
-  - NTLMv1 sunulmaz.
-- NFS: portlar 111 ve 2049, bekleme 5 sn, yeniden deneme 1, kısıtlı exportları
-  göster (açık), herkese açık olanları vurgula (açık)
-- FTP: portlar 21 ve 2121, FTPS'i bildir (990, açık), anonim giriş (açık), pasif
-  mod (açık), bekleme 5 sn, yeniden deneme 1
+- General: hosts scanned at once (32), ports per host at once (48), also try
+  hosts that don't answer ping (on), show hosts with no shares (off), export
+  format (CSV), interface language (Türkçe default / English)
+- SMB, defaults set for the widest compatibility:
+  - Ports: 445 and 139, extensible. Tried in order; a share is not listed twice.
+  - Windows versions: All (default, SMB1 - 3.1.1), 2008+, 2012+, 2016+. The
+    upper bound is always the newest. Settings that narrow coverage are shown in
+    the window. SMB 2.0-3.1.1 is tried first, SMB1 only if negotiation fails.
+  - Protection: automatic (default), signing required, encryption required
+  - Session: provided account, guest, anonymous. The provided account is tried
+    once per host.
+  - Timeout 5 s, retry of an unresponsive connection 1
+  - Admin shares (on), printers (off). NTLMv1 is not offered.
+- NFS: ports 111 and 2049, timeout 5 s, retry 1, show restricted exports (on),
+  highlight public ones (on)
+- FTP: ports 21 and 2121, report FTPS (990, on), anonymous login (on), passive
+  mode (on), timeout 5 s, retry 1
 
-Kimlik bilgileri ana ekrandaki anahtar simgesindedir; parola diske yazılmaz.
+Credentials live behind the key icon on the main window; passwords are not
+written to disk.
 
-## Ek protokoller (HTTP/HTTPS istendi, diğerleri öneri)
+## Extra protocols
 
-- HTTP/HTTPS: portlar 80, 8080, 8000 ve 443, 8443. Sayfa başlığı ve sunucu
-  adı, açık dizin listesi, WebDAV desteği. Geçersiz sertifika taramayı durdurmaz.
-- rsync (873): hesapsız görülebilen modüllerin listesi. Varsayılan açık.
-- SFTP (22): SSH sunucusunu bildirir; klasörler yalnızca verilen hesapla
-  listelenir. Varsayılan kapalı.
-- Sonraki sürüm adayları: iSCSI (3260), AFP (548), TFTP (UDP 69), S3/MinIO (9000)
+- HTTP/HTTPS: ports 80, 8080, 8000 and 443, 8443. Page title and server name,
+  open directory listing, WebDAV support. An invalid certificate doesn't stop
+  the scan.
+- rsync (873): list of modules visible without an account. On by default.
+- SFTP (22): reports the SSH server; folders are listed only with the provided
+  account. Off by default.
 
-Ana ekrandaki filtreler açık olan protokollere göre genişler.
+Web rows: each port is its own row and shows the port and title. The HTTP filter
+covers HTTPS. Login pages don't count as shares; the counter reads "4 shares,
+2 web" and "only accessible" hides them. The open icon opens the browser on web
+rows.
 
-Web satırları (onaylandı): her port ayrı satırdır ve port ile başlığı gösterir.
-HTTP filtresi HTTPS'i kapsar. Giriş sayfaları paylaşım sayılmaz, sayaç
-"4 paylaşım, 2 web" biçimindedir ve "sadece erişilebilir" bunları gizler. Aç
-simgesi web satırlarında tarayıcıyı açar.
-
-## Veritabanı ve RDP (kullanıcı istedi)
+## Database and RDP
 
 - DB: SQL Server 1433, MySQL 3306, PostgreSQL 5432, Oracle 1521, MongoDB 27017,
-  Redis 6379, Elasticsearch 9200. Boş bırakılan port taranmaz. SQL Server'ın
-  diğer örnekleri UDP 1434'ten sorulur.
-- RDP: 3389; NLA durumu ve sertifikadaki makine adı.
-- Yalnızca bildirilir: hesapla giriş veya varsayılan parola denenmez.
-  MongoDB, Redis ve Elasticsearch'te parolasız erişim gösterilir.
-- Paylaşım sayılmaz; sayaçta "servis" olarak görünür.
+  Redis 6379, Elasticsearch 9200. A blank port is not scanned. Other SQL Server
+  instances are asked over UDP 1434.
+- RDP: 3389; NLA state and the machine name from the certificate.
+- MongoDB, Redis and Elasticsearch show password-less access.
+- Not counted as a share; shown as "service" in the counter.
 
-## Tüm protokoller (kullanıcı hepsini istedi)
+## All protocols
 
-Eklenenler: iSCSI 3260, AFP 548, S3/MinIO 9000-9001, TFTP 69, LDAP 389/636 +
-Global Catalog, VNC 5900-5902, SNMP 161 (public/private/community/manager
-denenir), Telnet 23, WinRM 5985/5986, POP3 110/995, IMAP 143/993.
-AFP/S3/TFTP paylaşım sayılır; diğerleri "servis". SNMP topluluk adı ve TFTP
-dosya adı denemeleri kullanıcının onayıyla açık. Ana ekran filtreleri çok
-sayıda protokol için satır satır kaydırılan (FlowBox) düzene geçti.
+Added: iSCSI 3260, AFP 548, S3/MinIO 9000-9001, TFTP 69, LDAP 389/636 + Global
+Catalog, VNC 5900-5902, SNMP 161 (public/private/community/manager tried),
+Telnet 23, WinRM 5985/5986, POP3 110/995, IMAP 143/993. AFP/S3/TFTP count as
+shares; the others as "service". SNMP community-string and TFTP file-name
+attempts are opt-in. The main-window filters moved to a wrapping FlowBox,
+collapsible behind a "Protocols (n/m)" toggle.
 
-## SMTP (onaylandı)
+## SMTP
 
-- Portlar 25, 587 ve SMTPS 465; sunucu adı, sürüm, STARTTLS desteği.
-- Hesapsız gönderim (open relay) kontrolü varsayılan kapalıdır; e-posta
-  göndermeden bağlantıyı kapatır.
-- Kullanıcı adı tahmini, parola denemesi ve gerçek gönderim yoktur.
-- Sayaçta "servis" sayılır.
+- Ports 25, 587 and SMTPS 465; server name, version, STARTTLS support.
+- The open-relay check is off by default; it closes the connection without
+  sending mail. No username guessing, no password attempts, no real send.
+- Counts as "service".
 
-## Kimlik bilgileri (protokol bazlı)
+## Credentials (per protocol)
 
-- Bir ortak hesap ve her protokol için kip: hesapsız, ortak hesap, özel hesap.
-- Varsayılan: SMB ortak hesap, diğerleri hesapsız. Ortak parola kendiliğinden
-  şifresiz protokollere veya her web/SSH sunucusuna gönderilmez.
-- SMB'de etki alanı ve kimlik doğrulama türü, SFTP'de özel anahtar dosyası var.
-- NFS listede yok; showmount hesap kullanmaz.
-- Hesaplar yalnızca bellekte durur.
+- One shared account and, per protocol, a mode: no account, shared account,
+  custom account.
+- Default: SMB shared account, the rest no account. The shared password is not
+  sent to password-less protocols or to every web/SSH server on its own.
+- SMB has domain and authentication type; SFTP has a private-key file.
+- NFS isn't in the list; showmount uses no account.
+- Accounts stay in memory only.
 
-## İlk sürüm dışında
+## Scan engine — decisions
 
-- Paylaşımların içinde hassas dosya arama
+The engine was verified only on localhost (127.0.0.1); no real network was
+scanned. The tool is for authorized internal tests.
 
-## Araçlar (öneri, onay bekliyor)
+- Concurrency: a thread pool (ThreadPoolExecutor), workers = General > hosts at
+  once; a second shared pool scans ports per host (General > ports at once), so
+  total threads stay about hosts + ports rather than their product. Results are
+  marshalled to GTK with GLib.idle_add.
+- Discovery: TCP connect to each IP's selected ports. No ping pre-filter (since
+  "also try hosts that don't answer ping" defaults on, every host is tried).
+- SMB: smbclient (list + read-only test). NOTHING is written to the target;
+  access shows as "Read" or "Denied", never "write". The password goes through
+  the PASSWD env var, not argv, so it isn't visible in `ps`.
+- NFS: showmount -e. FTP: ftplib, anonymous + (if any) account login, root list.
+- HTTP/HTTPS: urllib for title, Server header, open directory and WebDAV
+  (OPTIONS). Redirects not followed; User-Agent fixed to "sharehunt" (no
+  personal data).
+- SMTP/POP3/IMAP: banner + STARTTLS/STLS capability; SMTP open relay (opt-in,
+  sends no mail). Telnet: banner.
+- Password-less DB access (Redis PING, Mongo listDatabases, Elasticsearch GET).
+- LDAP anonymous bind (raw socket). SNMP v2c sysDescr and TFTP RRQ over UDP
+  (both opt-in). VNC security types, RDP NLA negotiation, WinRM auth methods,
+  rsync module list, S3 anonymous bucket listing, AFP DSIGetStatus.
+- Each account is tried once per host to avoid lockouts. Passwords are never
+  written to disk.
 
-Kullanıcı SMB için birden fazla araca izin verdi.
+## Language (TR/EN)
 
-- SMB ana araç: `nxc` (1.5.1). Makine adı, Windows sürümü, imzalama, SMB1
-  durumu, paylaşımlar ve okuma/yazma izni.
-- SMB yedek ve doğrulama: `smbclient`. `nxc` yoksa ya da hata verirse; "komutu
-  kopyala" da smbclient komutu verir.
-- SMB sürüm ayrıntısı: `nmap` betikleri `smb-protocols`, `smb2-security-mode`
-  (ikisi de "safe" kategorisinde). Yalnızca istenirse çalışır.
-- NFS: `showmount`. FTP: `ftp`.
+`sharehunt/i18n.py`: English source, Turkish dictionary. `t(text)` translates at
+display time when the active language is Türkçe; text not in the dictionary
+(technical terms: SMB, NFS, public, WinRM… and dynamic parts) is passed through
+unchanged. The language is picked from Settings > General > Interface, written to
+settings.json, and applied instantly (the main window is rebuilt with `_build()`;
+results are kept). Child windows pick up the current language when opened. Default
+language is Türkçe.
 
-Kurallar:
+## Beyond the first release
 
-- Yazma izni nxc'nin varsayılan ACL kontrolüyle belirlenir, hedefte dosya
-  oluşturulmaz. `--file-write-check` kullanılmaz. Antivirüs veya kota engeli bu
-  yöntemle görülmeyebilir.
-- nxc başarılı hesapları kendi veritabanına yazar. Bu yüzden NXC_PATH geçici bir
-  klasöre ayarlanır ve tarama bitince klasör silinir.
-- nxc yönetici kontrolü `--no-admin-check` ile kapatılır; bu araca gerekmez.
-- Bir hesap makine başına tek araçla bir kez denenir. nxc oturum açma hatası
-  verirse smbclient aynı hesabı yeniden denemez.
-- Port, sürüm, koruma ve Kerberos ayarlarının smbclient karşılığı var. nxc'de
-  port, SMB1'i kapatma ve Kerberos var; en düşük/en yüksek sürüm ve koruma
-  seçeneği doğrulanmadı. SMB1 dışında bir en eski sürüm veya zorunlu koruma seçilirse smbclient
-  kullanılır.
+- Searching for sensitive files inside shares
+- IPv6, SMB over QUIC, FTPS listing
+- Deeper SMB via nxc (deferred: writes its own DB, slower startup)
 
-## Kapsam (öneri, onay bekliyor)
+## Status (2026-12-23)
 
-- "Liste alınamadı" ayrı bir durumdur: port açık ama paylaşım listesi
-  alınamadı. "Paylaşımı olmayan makineleri göster" kapalıyken de görünür.
-- NFS için 111 ve 2049 ayrı kontrol edilir; yalnızca 2049 açıksa "NFSv4
-  olabilir, liste alınamadı" yazılır.
-- FTP de birden fazla port destekler: 21 ve 2121. 990 (FTPS) açıksa yalnızca
-  bildirilir.
-- Yanıt vermeyen bağlantı bir kez daha denenir (ayar: 0-3, varsayılan 1).
-  Oturum açma hatası yeniden denenmez.
-- Hedeflerde makine adı da kabul edilir.
-- Tarama sonunda özet: taranan, yanıt veren, listesi alınamayan makine sayısı.
-- İlk sürüm dışında: IPv6, QUIC üzerinden SMB, FTPS listeleme.
-
-## Durum (2026-12-23)
-
-Tarama motoru v1 yazıldı ve localhost'ta uçtan uca doğrulandı (HTTP açık dizin,
-FTP anonim, telnet banner; iş parçacıkları, canlı sonuç, başlat/durdur). 48 test
-geçiyor. Gerçek bir ağ taranmadı.
-
-Sonraki adımlar: TR/EN dil seçeneği (terimler korunur); nxc ile SMB derinleştirme;
-SNMP/TFTP (UDP) ve rsync/LDAP/S3 derin sorgulama; ping ön elemesi; .deb paketi.
-
-## Tarama motoru — kararlarım (kullanıcı uykuda, hepsini onayladı)
-
-Kullanıcı tüm kararları önceden onayladı. Gerçek bir ağ taranmadı; motor yalnızca
-localhost (127.0.0.1) üzerinde doğrulandı.
-
-- Eş zamanlılık: thread havuzu (ThreadPoolExecutor), işçi sayısı = Genel > eş zamanlı.
-  GTK'ya sonuçlar GLib.idle_add ile aktarılır.
-- Keşif: her IP'nin seçili portlarına TCP connect. Ping ön elemesi v1'de yok
-  (pingsiz varsayılan açık olduğu için zaten tüm makineler denenir).
-- SMB: v1'de smbclient (liste + salt okuma testi). Hedefe YAZILMAZ; erişim
-  "Okuma" veya "Reddedildi" olarak gösterilir, "yazma" iddia edilmez. nxc
-  entegrasyonu sonraki sürüme bırakıldı (kendi veritabanına yazması ve yavaş
-  açılışı nedeniyle v1'de tercih edilmedi).
-- NFS: showmount -e. FTP: ftplib ile anonim + (varsa) hesapla giriş, kök listesi.
-- HTTP/HTTPS: urllib ile başlık, Server başlığı, açık dizin ve WebDAV (OPTIONS).
-  Yönlendirme izlenmez; User-Agent sabit "sharehunt" (kişisel veri yok).
-- SMTP/POP3/IMAP/Telnet: karşılama (banner) okunur.
-- Diğer servisler (RDP, VNC, LDAP, WinRM, iSCSI, AFP, S3, rsync, SFTP, DB'ler):
-  v1'de "port açık / yanıt veriyor" olarak bildirilir; derin sorgulama sonraki
-  sürüm. SNMP ve TFTP (UDP) v1'de atlanır (araç/derinlik sonraki sürüm).
-- Hesap kilitlenmesini önlemek için her hesap makine başına bir kez denenir.
-  Parola diske yazılmaz.
-- Güvenlik: yalnızca localhost'ta doğrulandı; araç yetkili iç testler içindir.
-
-
-## Dil seçeneği (TR/EN) — 2026-12-23
-
-sharehunt/dil.py: Türkçe kaynak, İngilizce sözlük. C(tr) görüntüleme
-sırasında çevirir; sözlükte olmayan metin (teknik terimler: SMB, NFS, public,
-WinRM… ve dinamik parçalar) olduğu gibi kalır. Dil Ayarlar > Genel > Arayüz'den
-seçilir, ayarlar.json'a yazılır ve anında uygulanır (ana pencere _insa() ile
-yeniden kurulur; sonuçlar korunur). Alt pencereler açılışta güncel dili alır.
-56 test geçiyor. Sonraki: .deb paketi.
+Feature-complete v1.0, packaged as a `.deb`, installed, and published to GitHub.
+The whole codebase was then translated to English: modules renamed (i18n, targets,
+results, settings, credentials, credentials_window, options, window, scanner),
+every identifier, comment and UI string in English, with Turkish available at
+runtime through the i18n dictionary. Default language stays Türkçe. 90 tests pass;
+the three windows were smoke-tested headless under broadway. Verified only on
+localhost; no real network has been scanned.
