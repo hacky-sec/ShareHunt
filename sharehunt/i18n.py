@@ -62,6 +62,7 @@ _TR = {
     "Name": "Ad",
     "Service": "Servis",
     "Access": "Erişim",
+    "Actions": "Aksiyon",
     # Row actions
     "Open in file manager": "Dosya yöneticisinde aç",
     "Copy address": "Adresi kopyala",

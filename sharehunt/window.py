@@ -122,22 +122,30 @@ class MainWindow(Gtk.ApplicationWindow):
         outer.append(filt)
         outer.append(Gtk.Separator())
 
+        previous_columns = getattr(self, "result_columns", {})
+        expanded_column = "action" if previous_columns and previous_columns["action"].get_expand() else "access"
+        self.result_columns = {}
         self.table = Gtk.ColumnView(show_row_separators=True, reorderable=False)
         self.table.add_css_class("results")
         self.table.connect("activate", lambda _t, i: self._activate_row(i))
-        for title, column, width in ((t("IP address / share"), "place", 0), (t("Name"), "name", 150), (t("Service"), "service", 90),
-                                     (t("Access"), "access", 180), ("", "action", 116)):
+        for title, column, width in ((t("IP address / share"), "place", 260),
+                                     (t("Name"), "name", 150), (t("Service"), "service", 100),
+                                     (t("Access"), "access", 224), (t("Actions"), "action", 116)):
             f = Gtk.SignalListItemFactory()
             f.connect("setup", self._setup, column)
             f.connect("bind", self._bind, column)
             f.connect("unbind", self._unbind, column)
-            k = Gtk.ColumnViewColumn(title=title, factory=f, resizable=column != "action", expand=not width)
-            if width:
-                k.set_fixed_width(width)
+            k = Gtk.ColumnViewColumn(title=title, factory=f, resizable=True, expand=column == expanded_column)
+            if column in previous_columns:
+                width = previous_columns[column].get_fixed_width()
+            k.set_fixed_width(width)
             if column != "action":
                 # Sorting applies within each level (subnet rows, machines, shares).
                 k.set_sorter(Gtk.CustomSorter.new(self._sorter_for(column)))
             self.table.append_column(k)
+            self.result_columns[column] = k
+        self.result_columns["access"].connect("notify::fixed-width", self._absorb_extra_width, "action")
+        self.result_columns["action"].connect("notify::fixed-width", self._absorb_extra_width, "access")
         # Wrap the clicked-column sorter so it sorts the tree level by level.
         self.row_sorter = Gtk.TreeListRowSorter.new(self.table.get_sorter())
         self.root_rows = RowStore()
@@ -160,6 +168,12 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh()
 
     # --- building blocks
+    def _absorb_extra_width(self, column, _property, other):
+        # Once the user resizes the expanding column, let its neighbor fill the remaining width.
+        if column.get_expand():
+            column.set_expand(False)
+            self.result_columns[other].set_expand(True)
+
     @staticmethod
     def _bar():
         return Gtk.Box(spacing=8, margin_top=8, margin_bottom=8, margin_start=12, margin_end=12)
