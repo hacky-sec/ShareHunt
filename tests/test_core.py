@@ -35,6 +35,15 @@ def test_single_address_subnets():
     assert [targets.parse(x).count for x in ("10.0.0.1/32", "10.0.0.0/31", "10.0.0.7/30", "")] == [1, 2, 2, 0]
 
 
+def test_target_limit_before_expansion():
+    oversized = targets.parse("0.0.0.0/0, device.example")
+    with pytest.raises(ValueError, match=str(targets.MAX_TARGETS)):
+        targets.expand(oversized, resolve=False)
+    exact = targets.parse("192.0.0.0-192.0.15.255, 192.0.2.1")
+    ips, _ = targets.expand(exact, resolve=False)
+    assert len(ips) == targets.MAX_TARGETS
+
+
 @pytest.mark.parametrize("enc", ["utf-8", "utf-8-sig", "utf-16"])
 def test_windows_file(tmp_path, enc):
     f = tmp_path / "h.txt"
@@ -67,6 +76,17 @@ def test_parse_ports():
             settings.parse_ports(bad)
 
 
+def test_new_port_defaults_preserve_saved_custom_ports(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    saved = {"http": {"ports": [18080]}, "ftp": {"ports": [2121], "ftps": False}}
+    settings.save(saved)
+    loaded = settings.load()
+    assert loaded["http"]["ports"] == [18080]
+    assert loaded["http"]["tls_ports"] == [443, 8443, 9443]
+    assert loaded["ftp"]["ports"] == [2121]
+    assert not loaded["ftp"]["ftps"] and loaded["ftp"]["ftps_ports"] == [990]
+
+
 def test_remote_name_escaped_in_command_and_address():
     h, s = Host("10.0.0.1"), Share("a b;$(id)", "SMB", "Read", True)
     assert results.command(h, s) == "smbclient '//10.0.0.1/a b;$(id)'"
@@ -76,6 +96,13 @@ def test_remote_name_escaped_in_command_and_address():
 def test_filter_results():
     s = results.filter_results(SAMPLE, {"SMB", "NFS"}, True)
     assert [(h.ip, len(h.shares)) for h in s] == [("10.0.0.12", 2), ("10.0.0.20", 1)]
+
+
+def test_show_empty_keeps_only_hosts_that_had_no_results():
+    empty = Host("192.0.2.1")
+    filtered = Host("192.0.2.2", shares=[Share("/", "FTP", "Anonymous", True)])
+    assert results.filter_results([empty, filtered], {"SMB"}, False, show_empty=True) == [empty]
+    assert results.filter_results([empty], {"SMB"}, True, show_empty=True) == []
 
 
 def test_export(tmp_path):
@@ -237,6 +264,41 @@ def test_save_and_load_roundtrip(tmp_path):
     assert back[1].shares[3].port == 80 and back[1].shares[3].title == "Synology DiskStation"
     # reloaded shares behave like originals (kind/group/address)
     assert results.summary(back[1].shares) == results.summary(SAMPLE[1].shares)
+
+
+@pytest.mark.parametrize("service,port,tls,expected,command_prefix", [
+    ("FTP", 1990, True, "ftps://192.0.2.1:1990/", "curl --ssl-reqd "),
+    ("WINRM", 15986, True, "https://192.0.2.1:15986/wsman", "curl -i "),
+    ("WINRM", 5986, False, "http://192.0.2.1:5986/wsman", "curl -i "),
+])
+def test_result_transport_survives_save_and_export(tmp_path, service, port, tls, expected, command_prefix):
+    hosts = [Host("192.0.2.1", shares=[Share("/", service, "Responding", False, port, tls=tls)])]
+    saved = tmp_path / "scan.sharehunt.json"
+    results.save_hosts(hosts, saved)
+    host, = results.load_hosts(saved)
+    share, = host.shares
+    assert share.tls is tls
+    assert results.address(host, share) == expected
+    assert results.command(host, share) == command_prefix + expected
+
+    exported = tmp_path / "export.json"
+    results.export_([host], exported, "JSON")
+    assert json.loads(exported.read_text())[0]["address"] == expected
+    exported = tmp_path / "export.csv"
+    results.export_([host], exported, "CSV")
+    assert expected in exported.read_text(encoding="utf-8-sig")
+
+
+def test_legacy_ftps_and_winrm_results_use_tls_from_known_ports(tmp_path):
+    saved = tmp_path / "legacy.sharehunt.json"
+    saved.write_text(json.dumps({"version": 1, "hosts": [{"ip": "192.0.2.1", "shares": [
+        {"name": "/", "service": "FTP", "port": 990, "access": "Encrypted (FTPS)", "accessible": False},
+        {"name": "", "service": "WINRM", "port": 5986, "access": "Authentication required", "accessible": False},
+    ]}]}))
+    host, = results.load_hosts(saved)
+    assert [results.address(host, share) for share in host.shares] == [
+        "ftps://192.0.2.1:990/", "https://192.0.2.1:5986/wsman",
+    ]
 
 
 def test_search_matches_host_and_share_fields():

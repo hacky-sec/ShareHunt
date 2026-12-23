@@ -65,29 +65,19 @@ class CredentialsWindow(Gtk.Window):
 
     def _form(self, name, extra):
         g = Gtk.Grid(row_spacing=4, column_spacing=12, margin_top=6, margin_bottom=8, margin_start=10, margin_end=10)
-        rows = [("username", "Username"), ("password", "Key passphrase or password" if "key" in extra else "Password")]
-        rows += [x for x in (("domain", "Domain"), ("auth", "Authentication"), ("key", "Private key")) if x[0] in extra]
+        rows = [("username", "Username"), ("password", "Password")]
+        if "domain" in extra:
+            rows.append(("domain", "Domain"))
         for i, (fld, label) in enumerate(rows):
             if fld == "password":
                 w = Gtk.PasswordEntry(show_peek_icon=True, activates_default=True)
-            elif fld == "auth":
-                w = Gtk.DropDown.new_from_strings([t(x) for x in credentials.AUTH])
             else:
                 w = Gtk.Entry(activates_default=True, placeholder_text="" if fld == "username" else t("Optional"))
-            if fld != "auth":
-                w.set_size_request(210, -1)
-                w.connect("changed", lambda e: (e.remove_css_class("error"), self.message.set_text("")))
+            w.set_size_request(210, -1)
+            w.connect("changed", lambda e: (e.remove_css_class("error"), self.message.set_text("")))
             w.set_halign(Gtk.Align.END)
             self.fields[name, fld] = w
             g.attach(Gtk.Label(label=t(label), xalign=0, hexpand=True, mnemonic_widget=w), 0, i, 1, 1)
-            if fld == "key":
-                box = Gtk.Box(spacing=4, halign=Gtk.Align.END)
-                w.set_size_request(170, -1)
-                b = Gtk.Button(icon_name="document-open-symbolic", tooltip_text=t("Select key file"))
-                b.connect("clicked", lambda _b, e=w: self._pick_key(e))
-                box.append(w)
-                box.append(b)
-                w = box
             g.attach(w, 1, i, 1, 1)
         return Gtk.Frame(label=t("Account"), child=g)
 
@@ -112,34 +102,24 @@ class CredentialsWindow(Gtk.Window):
             box.append(w)
         if not self.cfg[p]["enabled"]:
             box.append(self._note(t("{} scanning is off in Settings.").format(t(self.titles[p][1]))))
-        elif p in ("smb", "sftp") and not self.cfg[p]["account"]:
+        elif p == "smb" and not self.cfg[p]["account"]:
             box.append(self._note(t("Use of the provided account is off in Settings.")))
         return box
 
     def _sensitivity(self, p):
         mode = credentials.MODES[self.modes[p].get_selected()]
-        for (name, fld), w in self.fields.items():
+        for (name, _fld), w in self.fields.items():
             if name == p:
-                w = w.get_parent() if fld == "key" else w
-                w.set_sensitive(mode != credentials.NO_ACCOUNT if fld == "auth" else mode == credentials.CUSTOM)
+                w.set_sensitive(mode == credentials.CUSTOM)
         if hasattr(self, "message"):
             self.message.set_text("")
-
-    def _pick_key(self, entry):
-        self.picker = Gtk.FileChooserNative(title=t("Select private key"), transient_for=self, action=Gtk.FileChooserAction.OPEN)
-        self.picker.connect("response", lambda d, r: r == Gtk.ResponseType.ACCEPT and entry.set_text(d.get_file().get_path() or ""))
-        self.picker.show()
 
     def _account(self, name):
         return self.c.shared if name == "shared" else self.c.custom[name]
 
     def _fill(self):
         for (name, fld), w in self.fields.items():
-            v = getattr(self._account(name), fld)
-            if fld == "auth":
-                w.set_selected(credentials.AUTH.index(v))
-            else:
-                w.set_text(v)
+            w.set_text(getattr(self._account(name), fld))
         for p, w in self.modes.items():
             w.set_selected(credentials.MODES.index(self.c.mode[p]))
 
@@ -150,7 +130,7 @@ class CredentialsWindow(Gtk.Window):
 
     def _ok(self, _b):
         for (name, fld), w in self.fields.items():
-            v = credentials.AUTH[w.get_selected()] if fld == "auth" else w.get_text()
+            v = w.get_text()
             setattr(self._account(name), fld, v if fld == "password" else v.strip())
         for p, w in self.modes.items():
             self.c.mode[p] = credentials.MODES[w.get_selected()]

@@ -1,7 +1,7 @@
 import pytest
 
-from sharehunt import i18n
-from sharehunt.credentials import CUSTOM, NO_ACCOUNT, SHARED, Account, Credentials
+from sharehunt import i18n, settings
+from sharehunt.credentials import CUSTOM, NO_ACCOUNT, SHARED, Account, Credentials, scan_account
 
 
 @pytest.fixture(autouse=True)
@@ -32,19 +32,32 @@ def test_custom_account_overrides_shared():
 
 def test_missing_account_is_reported():
     c = Credentials()
-    c.mode["sftp"] = CUSTOM
-    assert c.error()[0] == "sftp"
-    c.mode["sftp"] = SHARED
-    assert c.error() == ("sftp", "shared account is empty")
+    c.mode["ftp"] = CUSTOM
+    assert c.error()[0] == "ftp"
+    c.mode["ftp"] = SHARED
+    assert c.error() == ("ftp", "shared account is empty")
 
 
 def test_password_not_printed():
     assert "secret" not in repr(Account("a", "secret"))
 
 
-def test_auth_type_applies_to_shared_account_too():
+def test_shared_smb_account_keeps_domain():
     c = Credentials()
     c.shared = Account("svc", "secret", "SIRKET")
-    c.custom["smb"].auth = "Kerberos only"
     a = c.account("smb")
-    assert (a.username, a.domain, a.auth) == ("svc", "SIRKET", "Kerberos only")
+    assert (a.username, a.domain) == ("svc", "SIRKET")
+
+
+def test_scan_account_matches_protocol_and_transport():
+    cfg = settings.defaults()
+    c = Credentials()
+    c.shared = Account("shared")
+    c.custom["ftp"], c.mode["ftp"] = Account("ftpuser"), CUSTOM
+
+    assert scan_account(cfg, c, "SMB") is c.shared
+    assert scan_account(cfg, c, "FTP") is c.custom["ftp"]
+    assert scan_account(cfg, c, "FTP", tls=True) is None
+    assert scan_account(cfg, c, "HTTP") is None
+    cfg["smb"]["account"] = False
+    assert scan_account(cfg, c, "SMB") is None

@@ -19,7 +19,7 @@ MAIL = {"SMTP", "SMTPS", "POP3", "POP3S", "IMAP", "IMAPS"}
 # Protocols counted as a "service", not a share, and not opened via the file manager.
 SERVICES = DATABASES | MAIL | {"RDP", "VNC", "ISCSI", "LDAP", "LDAPS", "SNMP", "TELNET", "WINRM"}
 # Encrypted variant -> main filter.
-_FILTER = {"HTTPS": "HTTP", "SMTPS": "SMTP", "POP3S": "POP3", "IMAPS": "IMAP", "LDAPS": "LDAP"}
+TLS_VARIANTS = {"HTTPS": "HTTP", "SMTPS": "SMTP", "POP3S": "POP3", "IMAPS": "IMAP", "LDAPS": "LDAP"}
 
 
 @dataclass
@@ -30,6 +30,7 @@ class Share:
     accessible: bool
     port: int = 0  # 0: the service's default port
     title: str = ""  # web page title
+    tls: bool | None = None  # FTP and WinRM transport, absent in older results
 
     @property
     def web(self):
@@ -44,9 +45,19 @@ class Share:
         return self.service in MAIL
 
     @property
+    def uses_tls(self):
+        """Return the transport selected for FTP and WinRM, including older results."""
+        if self.tls is not None:
+            return self.tls
+        # Recover the transport from legacy results where possible.
+        if self.service == "FTP":
+            return self.access == "Encrypted (FTPS)" or self.port == 990
+        return self.service == "WINRM" and self.port == 5986
+
+    @property
     def group(self):
         """Maps the encrypted variant and every database onto the main filter."""
-        return "DB" if self.db else _FILTER.get(self.service, self.service)
+        return "DB" if self.db else TLS_VARIANTS.get(self.service, self.service)
 
     @property
     def kind(self):
@@ -107,6 +118,11 @@ def _custom_port(s):
 
 
 def address(h, s):
+    if s.service == "FTP" and s.uses_tls:
+        return f"ftps://{h.ip}:{s.port or 990}/{quote(s.name.lstrip('/'))}"
+    if s.service == "WINRM":
+        scheme, default_port = ("https", 5986) if s.uses_tls else ("http", 5985)
+        return f"{scheme}://{h.ip}:{s.port or default_port}/wsman"
     if s.kind == "service":
         scheme = "http" if s.service == "ELASTIC" else s.service.lower()
         return f"{scheme}://{h.ip}:{s.port or DEFAULT_PORT[s.service]}"
@@ -115,6 +131,10 @@ def address(h, s):
 
 
 def command(h, s):
+    if s.service == "FTP" and s.uses_tls:
+        return "curl --ssl-reqd " + shlex.quote(address(h, s))
+    if s.service == "WINRM":
+        return "curl -i " + shlex.quote(address(h, s))
     if s.kind == "service":
         ip, port = shlex.quote(h.ip), s.port or DEFAULT_PORT[s.service]
         if s.mail:
@@ -130,8 +150,8 @@ def command(h, s):
                 "ISCSI": f"iscsiadm -m discovery -t sendtargets -p {ip}:{port}",
                 "LDAP": f"ldapsearch -x -H ldap://{ip}:{port} -s base -b '' namingContexts",
                 "LDAPS": f"ldapsearch -x -H ldaps://{ip}:{port} -s base -b '' namingContexts",
-                "SNMP": f"snmpwalk -v2c -c public {ip}", "TELNET": f"telnet {ip} {port}",
-                "WINRM": f"curl -i http://{ip}:{port}/wsman"}.get(s.service, f"nmap -Pn -sV -p {port} {ip}")
+                "SNMP": f"snmpwalk -v2c -c public {ip}", "TELNET": f"telnet {ip} {port}"}.get(
+                    s.service, f"nmap -Pn -sV -p {port} {ip}")
     if s.service == "SMB":
         port = f" -p {_custom_port(s)}" if _custom_port(s) else ""
         return "smbclient " + shlex.quote(f"//{h.ip}/{s.name}") + port
@@ -152,11 +172,11 @@ def command(h, s):
     return "ftp " + shlex.quote(h.ip) + (f" {_custom_port(s)}" if _custom_port(s) else "")
 
 
-def filter_results(hosts, services, only_accessible):
+def filter_results(hosts, services, only_accessible, show_empty=False):
     out = []
     for h in hosts:
         shares = [x for x in h.shares if x.group in services and (x.accessible or not only_accessible)]
-        if shares:
+        if shares or (show_empty and not only_accessible and not h.shares):
             out.append(Host(h.ip, h.name, shares))
     return out
 
@@ -185,7 +205,7 @@ def save_hosts(hosts, path):
     data = {"version": 1,
             "hosts": [{"ip": h.ip, "name": h.name,
                        "shares": [{"name": s.name, "service": s.service, "access": s.access,
-                                   "accessible": s.accessible, "port": s.port, "title": s.title}
+                                   "accessible": s.accessible, "port": s.port, "title": s.title, "tls": s.tls}
                                   for s in h.shares]}
                       for h in hosts]}
     with open(path, "w", encoding="utf-8") as f:
@@ -199,7 +219,7 @@ def load_hosts(path):
     hosts = []
     for h in data["hosts"]:
         shares = [Share(s["name"], s["service"], s["access"], bool(s["accessible"]),
-                        int(s.get("port", 0)), s.get("title", "")) for s in h.get("shares", [])]
+                        int(s.get("port", 0)), s.get("title", ""), tls=s.get("tls")) for s in h.get("shares", [])]
         hosts.append(Host(h["ip"], h.get("name", ""), shares))
     return hosts
 

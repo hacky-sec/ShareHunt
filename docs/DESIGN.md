@@ -54,8 +54,8 @@ Example:
 Classic SoftPerfect-style window: category list on the left, compact groups on
 the right, Default / Cancel / OK at the bottom.
 
-- General: hosts scanned at once (32), ports per host at once (48), also try
-  hosts that don't answer ping (on), show hosts with no shares (off), export
+- General: hosts scanned at once (32), ports scanned at once across all hosts (48),
+  ping pre-filter (off), show hosts with no shares (off), export
   format (CSV), interface language (Türkçe default / English)
 - SMB, defaults set for the widest compatibility:
   - Ports: 445 and 139, extensible. Tried in order; a share is not listed twice.
@@ -63,26 +63,25 @@ the right, Default / Cancel / OK at the bottom.
     upper bound is always the newest. Settings that narrow coverage are shown in
     the window. SMB 2.0-3.1.1 is tried first, SMB1 only if negotiation fails.
   - Protection: automatic (default), signing required, encryption required
-  - Session: provided account, guest, anonymous. The provided account is tried
-    once per host.
+  - Session: provided account, anonymous, guest. Each host uses one listing command
+    without separate read checks.
   - Timeout 5 s, retry of an unresponsive connection 1
   - Admin shares (on), printers (off). NTLMv1 is not offered.
 - NFS: ports 111 and 2049, timeout 5 s, retry 1, show restricted exports (on),
   highlight public ones (on)
-- FTP: ports 21 and 2121, report FTPS (990, on), anonymous login (on), passive
-  mode (on), timeout 5 s, retry 1
+- FTP: ports 21 and 2121, implicit FTPS (editable, default 990), anonymous login (on), timeout 5 s, retry 1.
+  When both plain and TLS lists include a port for the same protocol, the plan uses TLS.
 
 Credentials live behind the key icon on the main window; passwords are not
 written to disk.
 
 ## Extra protocols
 
-- HTTP/HTTPS: ports 80, 8080, 8000 and 443, 8443. Page title and server name,
+- HTTP/HTTPS: ports 80, 8080, 8000, 3000, 5000, 8888 and TLS ports 443, 8443, 9443. Page title and server name,
   open directory listing, WebDAV support. An invalid certificate doesn't stop
   the scan.
 - rsync (873): list of modules visible without an account. On by default.
-- SFTP (22): reports the SSH server; folders are listed only with the provided
-  account. Off by default.
+- SFTP (22, 2222): reports the SSH greeting. Off by default.
 
 Web rows: each port is its own row and shows the port and title. The HTTP filter
 covers HTTPS. Login pages don't count as shares; the counter reads "4 shares,
@@ -92,16 +91,15 @@ rows.
 ## Database and RDP
 
 - DB: SQL Server 1433, MySQL 3306, PostgreSQL 5432, Oracle 1521, MongoDB 27017,
-  Redis 6379, Elasticsearch 9200. A blank port is not scanned. Other SQL Server
-  instances are asked over UDP 1434.
-- RDP: 3389; NLA state and the machine name from the certificate.
-- MongoDB, Redis and Elasticsearch show password-less access.
+  Redis 6379, Elasticsearch 9200. A blank port is not scanned.
+- RDP: 3389, reports the negotiated security mode.
+- MongoDB and Redis check for password-less access. Elasticsearch reports the HTTP response status.
 - Not counted as a share; shown as "service" in the counter.
 
 ## All protocols
 
 Added: iSCSI 3260, AFP 548, S3/MinIO 9000-9001, TFTP 69, LDAP 389/636 + Global
-Catalog, VNC 5900-5902, SNMP 161 (public/private/community/manager tried),
+Catalog (3268 and LDAPS on 3269), VNC 5900–5905, SNMP 161 (public/private/community/manager tried),
 Telnet 23, WinRM 5985/5986, POP3 110/995, IMAP 143/993. AFP/S3/TFTP count as
 shares; the others as "service". SNMP community-string and TFTP file-name
 attempts are opt-in. The main-window filters moved to a wrapping FlowBox,
@@ -116,12 +114,8 @@ collapsible behind a "Protocols (n/m)" toggle.
 
 ## Credentials (per protocol)
 
-- One shared account and, per protocol, a mode: no account, shared account,
-  custom account.
-- Default: SMB shared account, the rest no account. The shared password is not
-  sent to password-less protocols or to every web/SSH server on its own.
-- SMB has domain and authentication type; SFTP has a private-key file.
-- NFS isn't in the list; showmount uses no account.
+- SMB and FTP support no account, shared account, and custom account modes.
+- SMB uses the shared account by default and supports a domain. FTP defaults to no account.
 - Accounts stay in memory only.
 
 ## Scan engine — decisions
@@ -133,23 +127,25 @@ scanned. The tool is for authorized internal tests.
   once; a second shared pool scans ports per host (General > ports at once), so
   total threads stay about hosts + ports rather than their product. Results are
   marshalled to GTK with GLib.idle_add.
+- Target expansion and DNS run outside GTK. One scan accepts up to 4,096 targets
+  and schedules at most one host job per worker at a time. Stop prevents additional
+  checks and waits for in-flight operations before reporting completion.
 - Discovery: TCP connect to each IP's selected ports. No ping pre-filter (since
   "also try hosts that don't answer ping" defaults on, every host is tried).
-- SMB: smbclient (list + read-only test). NOTHING is written to the target;
-  access shows as "Read" or "Denied", never "write". The password goes through
-  the PASSWD env var, not argv, so it isn't visible in `ps`.
-- NFS: showmount -e. FTP: ftplib, anonymous + (if any) account login, root list.
+- SMB uses smbclient to list shares and labels them as unchecked for read access.
+  A supplied password goes through the PASSWD environment variable rather than the command line.
+- NFS: showmount -e. Query failures and successful empty export lists have separate statuses.
+  Export listing requires the server's MNT service. FTP: ftplib tries anonymous login and a supplied account if configured.
 - HTTP/HTTPS: urllib for title, Server header, open directory and WebDAV
-  (OPTIONS). Redirects not followed; User-Agent fixed to "sharehunt" (no
+  (OPTIONS). HTTP, S3 and Elasticsearch requests disable redirects and environment
+  proxies. User-Agent fixed to "sharehunt" (no
   personal data).
 - SMTP/POP3/IMAP: banner + STARTTLS/STLS capability; SMTP open relay (opt-in,
   sends no mail). Telnet: banner.
-- Password-less DB access (Redis PING, Mongo listDatabases, Elasticsearch GET).
+- Password-less DB access checks (Redis PING, Mongo listDatabases) and Elasticsearch HTTP status.
 - LDAP anonymous bind (raw socket). SNMP v2c sysDescr and TFTP RRQ over UDP
   (both opt-in). VNC security types, RDP NLA negotiation, WinRM auth methods,
   rsync module list, S3 anonymous bucket listing, AFP DSIGetStatus.
-- Each account is tried once per host to avoid lockouts. Passwords are never
-  written to disk.
 
 ## Language (TR/EN)
 

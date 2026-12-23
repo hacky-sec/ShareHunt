@@ -1,19 +1,15 @@
 """Per-protocol accounts. Kept in memory only, never written to disk."""
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 from . import i18n
 
 NO_ACCOUNT, SHARED, CUSTOM = "No account", "Shared account", "Custom account"
 MODES = (NO_ACCOUNT, SHARED, CUSTOM)
-AUTH = ("Automatic", "Kerberos only", "NTLMv2 only")
 
 # (key, extra fields, note). NFS uses no account, so it is not listed.
 PROTOCOLS = [
-    ("smb", ("domain", "auth"), "When without an account, the guest and anonymous settings in Settings apply."),
+    ("smb", ("domain",), "A provided account is used only to list shares. Without an account, the guest and anonymous settings apply."),
     ("ftp", (), "FTP sends the password unencrypted."),
-    ("http", (), "The account is sent to every web server found; over HTTP it's unencrypted."),
-    ("rsync", (), "Used only on modules that require a password."),
-    ("sftp", ("key",), "The account is tried on every SSH server found."),
 ]
 
 
@@ -22,8 +18,17 @@ class Account:
     username: str = ""
     password: str = field(default="", repr=False)
     domain: str = ""
-    auth: str = AUTH[0]
-    key: str = ""  # SSH private key file
+
+
+def scan_account(cfg, creds, service, tls=False):
+    """Return the configured account eligible for a planned service check."""
+    if creds is None:
+        return None
+    if service == "SMB" and cfg.get("smb", {}).get("account", True):
+        return creds.account("smb")
+    if service == "FTP" and not tls:
+        return creds.account("ftp")
+    return None
 
 
 class Credentials:
@@ -37,8 +42,8 @@ class Credentials:
         """The account to use; None if no-account should be tried."""
         mode = self.mode.get(protocol, NO_ACCOUNT)
         a = self.custom.get(protocol) if mode == CUSTOM else None
-        if mode == SHARED:  # the auth type is protocol-specific even for the shared account
-            a = replace(self.shared, auth=self.custom[protocol].auth)
+        if mode == SHARED:
+            a = self.shared
         return a if a and a.username else None
 
     def error(self):

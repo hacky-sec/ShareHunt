@@ -1,5 +1,6 @@
 """Main window."""
 import os
+from copy import deepcopy
 
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango
 
@@ -8,6 +9,7 @@ from .credentials import Credentials
 from .credentials_window import CredentialsWindow
 from .i18n import t
 from .options import Options
+from .scan_preview import ScanPreview
 
 CSS = """
 .compact { font-size: 0.95em; }
@@ -56,6 +58,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.cfg, self.creds = settings.load(), Credentials()
         self.hosts, self.collapsed = [], set()
         self.scan = None
+        self.scan_preview = None
+        self._scan_refresh_id = 0
         style = Gtk.CssProvider()
         style.load_from_data(CSS.encode())
         Gtk.StyleContext.add_provider_for_display(self.get_display(), style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -99,6 +103,7 @@ class MainWindow(Gtk.ApplicationWindow):
         ic.append(self.scan_icon)
         ic.append(self.scan_label)
         self.scan_button.set_child(ic)
+        self._set_scan_button(self.scan is not None)
         top.append(self.scan_button)
         top.append(self._button("dialog-password-symbolic", t("Credentials"), "win.credentials"))
         top.append(self._button("document-save-symbolic", t("Export"), "win.export"))
@@ -224,6 +229,8 @@ class MainWindow(Gtk.ApplicationWindow):
         w.set_text(s.text(column))
         if column == "access":
             good = bool(s.share and s.share.accessible)
+            if s.share and s.share.service == "NFS" and not self.cfg["nfs"]["highlight"]:
+                good = False
             w.set_css_classes(["success"] if good else ["dim-label"])
 
     _ICON = {"RDP": "video-display-symbolic", "VNC": "video-display-symbolic", "ISCSI": "drive-multidisk-symbolic",
@@ -277,7 +284,8 @@ class MainWindow(Gtk.ApplicationWindow):
             if visible and c.get_active():
                 enabled.add(b[0].upper())
         self.filter_count.set_text(f"({len(enabled)}/{sum(self.cfg[b[0]]['enabled'] for b in settings.SCHEMA[1:])})")
-        self.visible = results.filter_results(self.hosts, enabled, self.accessible.get_active())
+        self.visible = results.filter_results(self.hosts, enabled, self.accessible.get_active(),
+                                              show_empty=self.cfg["general"]["show_empty"])
         self.visible = results.search(self.visible, self.search.get_text())
         self.groups = results.group_by(self.visible)
         root = Gio.ListStore(item_type=Row)
@@ -448,6 +456,9 @@ class MainWindow(Gtk.ApplicationWindow):
             self.scan.stop()
             self.status.set_text(t("Stopping…"))
             return
+        if self.scan_preview is not None:
+            self.scan_preview.present()
+            return
         h = targets.parse(self.entry.get_text())
         if not h.count or h.errors:
             self.entry.add_css_class("error")
@@ -456,40 +467,77 @@ class MainWindow(Gtk.ApplicationWindow):
             else:
                 self.status.set_text(t("Enter a valid IP, subnet or range"))
             return
-        ips, unresolved = targets.expand(h)
-        if not ips:
-            self.status.set_text(t("No resolvable targets: ") + ", ".join(unresolved[:5]))
+        if h.count > targets.MAX_TARGETS:
+            self.status.set_text(t("{} targets exceed the per-scan limit of {}.").format(h.count, targets.MAX_TARGETS))
             return
-        self.hosts, self.collapsed = [], set()
-        self.refresh()
-        self._tail = ("" if not unresolved else f" ({len(unresolved)} " + t("names unresolved") + ")")
+        cfg, creds = deepcopy(self.cfg), deepcopy(self.creds)
+        plan = scanner.port_plan(cfg)
+        if not plan:
+            self.status.set_text(t("Enable at least one protocol with ports in Settings."))
+            return
+        self.scan_preview = ScanPreview(self, h, plan, cfg, creds)
+        self.scan_preview.connect("response", self._confirm_scan, h, cfg, creds)
+        self.scan_preview.present()
+
+    def _confirm_scan(self, preview, response, targets, cfg, creds):
+        self.scan_preview = None
+        preview.destroy()
+        if response == Gtk.ResponseType.ACCEPT and self.scan is None:
+            self._start_scan(targets, cfg, creds)
+
+    def _start_scan(self, targets, cfg, creds):
+        self._tail, self._unresolved, self._scan_has_targets = "", [], False
         self._set_scan_button(True)
         self.scan = scanner.Scan(
-            ips, self.cfg, self.creds,
+            targets, cfg, creds,
             on_host=lambda m: GLib.idle_add(self._scan_host, m),
             on_progress=lambda s, tot, r: GLib.idle_add(self._scan_progress, s, tot, r),
-            on_done=lambda stopped: GLib.idle_add(self._scan_done, stopped))
-        self.status.set_text(t("Scanning: ") + f"0/{len(ips)} " + t("hosts") + self._tail)
+            on_done=lambda stopped: GLib.idle_add(self._scan_done, stopped),
+            on_ready=lambda total, unresolved: GLib.idle_add(self._scan_ready, total, unresolved))
+        self.status.set_text(t("Preparing targets…"))
         self.scan.start()
+
+    def _scan_ready(self, total, unresolved):
+        self._unresolved = unresolved
+        if total:
+            self._scan_has_targets = True
+            self.hosts, self.collapsed = [], set()
+            self.refresh()
+            self._tail = "" if not unresolved else f" ({len(unresolved)} " + t("names unresolved") + ")"
+            self._scan_progress(0, total, 0)
+        return False
 
     def _set_scan_button(self, running):
         self.scan_icon.set_from_icon_name("media-playback-stop-symbolic" if running else "media-playback-start-symbolic")
         self.scan_label.set_text(t("Stop") if running else t("Start scan"))
 
     def _scan_host(self, host):
-        self.hosts = self.hosts + [host]
+        self.hosts.append(host)
+        if not self._scan_refresh_id:
+            self._scan_refresh_id = GLib.timeout_add(100, self._refresh_scan_results)
+        return False
+
+    def _refresh_scan_results(self):
+        self._scan_refresh_id = 0
         self.refresh()
         return False
 
     def _scan_progress(self, scanned, total, responded):
-        self.status.set_text(t("Scanning: ") + f"{scanned}/{total} " + t("hosts")
-                             + f", {responded} " + t("responded") + self._tail)
+        if not self.scan.stopping:
+            self.status.set_text(t("Scanning: ") + f"{scanned}/{total} " + t("hosts")
+                                 + f", {responded} " + t("responded") + self._tail)
         return False
 
     def _scan_done(self, stopped):
         self.scan = None
         self._set_scan_button(False)
-        n = len(self.hosts)
+        if self._scan_refresh_id:
+            GLib.source_remove(self._scan_refresh_id)
+            self._refresh_scan_results()
+        if not stopped and self._unresolved and not self._scan_has_targets:
+            self.status.set_text(t("No resolvable targets: ") + ", ".join(self._unresolved[:5]))
+            return False
+        n = sum(bool(host.shares) for host in self.hosts) if self._scan_has_targets else 0
         head = t("Scan stopped") if stopped else t("Scan finished")
         self.status.set_text(f"{head}: {n} " + t("hosts returned results") + self._tail)
         return False

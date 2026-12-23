@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass, field
 
 _NAME = re.compile(r"(?=.{1,253}$)(?!-)[A-Za-z0-9_-]{1,63}(?<!-)(\.(?!-)[A-Za-z0-9_-]{1,63}(?<!-))*\.?$")
+MAX_TARGETS = 4096
 
 
 @dataclass
@@ -67,12 +68,16 @@ def parse(text):
     return out
 
 
-def expand(targets, resolve=True):
+def expand(targets, resolve=True, stop=None):
     """Turns ranges and names into a list of IPs; returns (ips, unresolved).
 
     ips keeps order and has no duplicates. resolve=False skips name resolution (for tests).
     """
     import socket
+    if targets.count > MAX_TARGETS:
+        raise ValueError(f"At most {MAX_TARGETS} targets per scan")
+    if stop is not None and stop.is_set():
+        return [], []
     ips, seen, unresolved = [], set(), []
     for lo, hi in targets.ranges:
         for n in range(lo, hi + 1):
@@ -81,6 +86,8 @@ def expand(targets, resolve=True):
                 seen.add(ip)
                 ips.append(ip)
     for name in targets.names:
+        if stop is not None and stop.is_set():
+            break
         if not resolve:
             unresolved.append(name)
             continue

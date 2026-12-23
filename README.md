@@ -19,14 +19,14 @@ without running a dozen separate commands.
   No-password*, not merely "port open".
 - **Per-protocol settings** — ports, timeouts, retries and protocol-specific options,
   each on its own page.
-- **Protocol-based credentials** — one shared account, then per protocol choose
+- **Credentials for SMB and FTP** — one shared account, then per protocol choose
   *No auth / Shared / Custom*. Passwords are never written to disk.
 - **Maximum Windows compatibility** — SMB negotiates SMB1 → 3.1.1, so it talks to
   everything from Windows Server 2003 to Server 2025.
 - **Turkish & English UI** — switch live in Settings.
 - **Export** — results to CSV or JSON.
-- **Safe defaults** — never writes files to targets; each account is tried once per host
-  (no lockouts); noisy checks (SMTP open-relay, SNMP, TFTP) are opt-in.
+- **Safe defaults** — never writes files to targets. Noisy checks (SMTP open-relay,
+  SNMP, TFTP) are opt-in.
 
 ## Protocols
 
@@ -64,10 +64,13 @@ sharehunt
 
 1. Type one or more targets in **IP range** — single IPs, subnets (`10.0.0.0/24`),
    ranges (`10.0.5.10-50`) or hostnames, separated by commas or new lines.
-   The folder icon loads targets from a `.txt` file.
+   The folder icon loads targets from a `.txt` file. Each scan accepts up to 4,096 targets,
+   counting distinct IPs from ranges and hostnames before DNS resolution.
 2. (Optional) Open **Settings** to enable/disable protocols and tune ports/timeouts,
    and the **key icon** to set credentials.
-3. Click **Start scan**. Results stream into the table as hosts respond.
+3. Click **Start scan** to review the targets, protocol ports, and any configured accounts.
+   Confirm in the preview to start. Results stream into the table as hosts respond. **Stop**
+   prevents new work and returns to **Start scan** once active checks have ended.
 4. Use **Only accessible** to hide login pages and denied/empty results, expand a host
    to see its shares, and the row icons to open a share in the file manager, copy its
    address, or copy a ready-made command.
@@ -82,12 +85,13 @@ ShareHunt is a thin, honest GUI over well-understood techniques — no magic, no
 
 - **Discovery** connects to each selected TCP port (it does not rely on ICMP ping, so hosts
   that ignore ping are still probed); unanswered ports are retried once.
-- **SMB** uses `smbclient` to list shares and read-test each one — it reports *Read* or
-  *Denied*, and **never writes to the target**.
+- **SMB** uses one `smbclient` listing command per host. Returned shares are marked
+  *Listed (read access unchecked)*.
 - **NFS** reads exports with `showmount` and flags world-readable ones.
 - **FTP / HTTP / mail** read banners, detect anonymous login, open directories, WebDAV and
   STARTTLS/STLS.
-- **Databases** check for passwordless access (Redis, MongoDB, Elasticsearch).
+- **Databases** check for passwordless access in Redis and MongoDB and report HTTP status for Elasticsearch.
+- **HTTP-based checks** connect directly to the selected address, with redirects and environment proxies disabled.
 - **LDAP / SNMP / VNC / RDP / WinRM / rsync / S3 / AFP** run light, read-only protocol probes
   (anonymous bind, community strings, auth-less screens, NLA requirement, listable modules,
   anonymous bucket listing, server identity).
@@ -98,7 +102,6 @@ The full design and the per-protocol decisions are in
 ### Safety model
 
 - No files are ever written to a target.
-- Each credential is tried **once per host** to avoid account lockouts.
 - Passwords live only in memory and are cleared when the app closes.
 - Checks that leave noticeable traces (**SMTP open-relay test, SNMP, TFTP**) are **off by default**.
 

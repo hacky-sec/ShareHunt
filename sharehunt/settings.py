@@ -39,7 +39,8 @@ def _db(k, lbl, *v):
     return Field(k, lbl, "port", list(v), blank=True)
 
 
-_CONNECTION = [_n("timeout", "Timeout (s)", 5, 1, 60), _n("retries", "Retries", 1, 0, 3)]
+_TIMEOUT = _n("timeout", "Timeout (s)", 5, 1, 60)
+_CONNECTION = [_TIMEOUT, _n("retries", "Retries", 1, 0, 3)]
 
 # Option -> number of generations covered; generations ordered newest to oldest.
 SMB_COVERAGE = {"All (SMB1 - 3.1.1)": 4, "2008 and later (SMB 2.0+)": 3,
@@ -70,27 +71,26 @@ SCHEMA = [
         ("Results", [_b("restricted", "Show restricted exports"),
                      _b("highlight", "Highlight public exports")])]),
     ("ftp", "FTP", "folder-remote-symbolic", True, [
-        ("Connection", [_p("ports", "Ports", 21, 2121), *_CONNECTION, _b("ftps", "Report FTPS servers (990)")]),
-        ("Session", [_b("anonymous", "Anonymous login"), _b("passive", "Passive mode")])]),
+        ("Connection", [_p("ports", "FTP ports", 21, 2121), _p("ftps_ports", "Implicit FTPS ports", 990),
+                        *_CONNECTION, _b("ftps", "Report implicit FTPS servers")]),
+        ("Session", [_b("anonymous", "Anonymous login")])]),
     ("http", "HTTP", "network-wired-symbolic", True, [
-        ("Connection", [_p("ports", "HTTP ports", 80, 8080, 8000),
-                        _p("tls_ports", "HTTPS ports", 443, 8443), *_CONNECTION]),
+        ("Connection", [_p("ports", "HTTP ports", 80, 8080, 8000, 3000, 5000, 8888),
+                        _p("tls_ports", "HTTPS ports", 443, 8443, 9443), *_CONNECTION]),
         ("Checks", [_b("page_title", "Page title and server name"), _b("listing", "Open directory listing"),
                     _b("webdav", "WebDAV support"), _b("cert", "Continue on invalid certificate")])]),
     ("rsync", "rsync", "view-refresh-symbolic", True, [
         ("Connection", [_p("ports", "Ports", 873), *_CONNECTION]),
         ("Results", [_b("modules", "List modules visible without an account")])]),
     ("sftp", "SFTP", "channel-secure-symbolic", False, [
-        ("Connection", [_p("ports", "Ports", 22), *_CONNECTION]),
-        ("Session", [_b("account", "List folders with the provided account", False)])]),
+        ("Connection", [_p("ports", "Ports", 22, 2222), *_CONNECTION])]),
     ("db", "DB", "drive-harddisk-symbolic", True, [
         ("Ports (blank = not scanned)", [
             _db("mssql", "SQL Server", 1433), _db("mysql", "MySQL / MariaDB", 3306), _db("postgres", "PostgreSQL", 5432),
             _db("oracle", "Oracle", 1521), _db("mongo", "MongoDB", 27017), _db("redis", "Redis", 6379),
             _db("elastic", "Elasticsearch", 9200)]),
         ("Connection", list(_CONNECTION)),
-        ("Checks", [_b("browser", "Ask for other SQL Server instances (UDP 1434)"),
-                    _b("no_password", "Report password-less access (MongoDB, Redis, Elasticsearch)")])]),
+        ("Checks", [_b("no_password", "Check database access (MongoDB, Redis, Elasticsearch)")])]),
     ("smtp", "SMTP", "mail-unread-symbolic", True, [
         ("Connection", [_p("ports", "SMTP ports", 25, 587), _p("tls_ports", "SMTPS ports", 465), *_CONNECTION]),
         ("Checks", [_b("version", "Show server name and version"), _b("starttls", "Show STARTTLS support"),
@@ -104,40 +104,35 @@ SCHEMA = [
     ("ldap", "LDAP", "system-users-symbolic", True, [
         ("Connection", [_p("ports", "LDAP ports", 389), _p("tls_ports", "LDAPS ports", 636),
                         _p("gc_ports", "Global Catalog", 3268, 3269), *_CONNECTION]),
-        ("Checks", [_b("anonymous", "Try anonymous bind"), _b("base", "Read base DN and naming contexts"),
-                    _b("version", "Server and domain info")])]),
+        ("Checks", [_b("anonymous", "Try anonymous bind")])]),
     ("vnc", "VNC", "video-display-symbolic", True, [
-        ("Connection", [_p("ports", "Ports", 5900, 5901, 5902), *_CONNECTION]),
+        ("Connection", [_p("ports", "Ports", 5900, 5901, 5902, 5903, 5904, 5905), *_CONNECTION]),
         ("Checks", [_b("no_password", "Report password-less screens"),
-                    _b("method", "Show authentication type")])]),
+                    _b("method", "Show protocol version")])]),
     ("rdp", "RDP", "video-display-symbolic", True, [
         ("Connection", [_p("ports", "Ports", 3389), *_CONNECTION]),
-        ("Checks", [_b("nla", "Show whether NLA is required"), _b("cert", "Read host name from certificate")])]),
+        ("Checks", [_b("nla", "Show whether NLA is required")])]),
     ("winrm", "WinRM", "system-run-symbolic", True, [
         ("Connection", [_p("ports", "HTTP port", 5985), _p("tls_ports", "HTTPS port", 5986), *_CONNECTION]),
         ("Checks", [_b("method", "Supported authentication methods")])]),
     ("telnet", "Telnet", "utilities-terminal-symbolic", True, [
         ("Connection", [_p("ports", "Ports", 23, 2323), *_CONNECTION]),
         ("Checks", [_b("banner", "Show greeting (banner) text")])]),
-    ("snmp", "SNMP", "network-wired-symbolic", True, [
-        ("Connection", [_p("ports", "Ports (UDP)", 161), *_CONNECTION]),
+    ("snmp", "SNMP", "network-wired-symbolic", False, [
+        ("Connection", [_p("ports", "Ports (UDP)", 161), _TIMEOUT]),
         ("Community strings (try)", [_b("public", "public"), _b("private", "private"),
                                      _b("community", "community"), _b("manager", "manager")]),
-        ("Results", [_b("sysdescr", "Read device name and description (sysDescr)")])]),
+        ("Results", [_b("sysdescr", "Show device description (sysDescr)")])]),
     ("iscsi", "iSCSI", "drive-multidisk-symbolic", True, [
-        ("Connection", [_p("ports", "Ports", 3260), *_CONNECTION]),
-        ("Checks", [_b("targets", "Request target list (sendtargets)"),
-                    _b("chap", "Also show targets requiring CHAP")])]),
+        ("Connection", [_p("ports", "Ports", 3260), *_CONNECTION])]),
     ("afp", "AFP", "folder-remote-symbolic", True, [
-        ("Connection", [_p("ports", "Ports", 548), *_CONNECTION]),
-        ("Results", [_b("guest", "Try guest (anonymous) volumes"),
-                     _b("volumes", "Show volume list")])]),
+        ("Connection", [_p("ports", "Ports", 548), *_CONNECTION])]),
     ("s3", "S3 / MinIO", "network-server-symbolic", True, [
         ("Connection", [_p("ports", "Ports", 9000, 9001), *_CONNECTION]),
-        ("Checks", [_b("public_buckets", "List public buckets"), _b("tls", "Also try over HTTPS")])]),
-    ("tftp", "TFTP", "folder-download-symbolic", True, [
-        ("Connection", [_p("ports", "Ports (UDP)", 69), *_CONNECTION]),
-        ("Checks", [_b("files", "Try common file names (leaves a trace)")])]),
+        ("Checks", [_b("public_buckets", "List public buckets")])]),
+    ("tftp", "TFTP", "folder-download-symbolic", False, [
+        ("Connection", [_p("ports", "Ports (UDP)", 69), _TIMEOUT]),
+        ("Checks", [_b("files", "Try common file names (leaves a trace)", False)])]),
 ]
 
 

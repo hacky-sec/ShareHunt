@@ -1,8 +1,6 @@
 """Scan engine: TCP port discovery + protocol probes.
 
-For authorized internal tests only. No files are written to targets; each
-account is tried once per host (to avoid lockouts); passwords are never
-written to disk.
+For authorized internal tests only. No files are written to targets.
 """
 import concurrent.futures
 import os
@@ -14,9 +12,12 @@ import ssl
 import struct
 import subprocess
 import threading
+from itertools import islice
+from urllib import error as urlerror, request as urlrequest
 
-from . import settings
-from .results import DATABASES, Host, Share
+from . import settings, targets
+from .credentials import scan_account
+from .results import DATABASES, TLS_VARIANTS, Host, Share
 
 # Services whose banner is read: they send a line as soon as you connect.
 _BANNER = {"SMTP", "SMTPS", "POP3", "POP3S", "IMAP", "IMAPS", "TELNET", "SFTP"}
@@ -34,15 +35,28 @@ _SMB_MIN = {4: "NT1", 3: "SMB2", 2: "SMB3", 1: "SMB3_11"}
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 
 
+class _NoRedirect(urlrequest.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _target_http_opener(context=None):
+    """Keep HTTP requests on the selected address, independent of system proxies."""
+    handlers = [urlrequest.ProxyHandler({}), _NoRedirect()]
+    if context is not None:
+        handlers.append(urlrequest.HTTPSHandler(context=context))
+    return urlrequest.build_opener(*handlers)
+
+
 def port_plan(cfg):
-    """Builds [(service, port, tls, udp)] from enabled protocols; (service,port) not repeated."""
+    """Build one (service, port, tls, udp) entry per enabled protocol family and port."""
     plan = []
 
-    def add(section, key, service, tls=False, udp=False):
+    def add(section, key, service, tls=False, udp=False, default_ports=()):
         b = cfg.get(section, {})
         if not b.get("enabled"):
             return
-        for p in b.get(key, []):
+        for p in b.get(key, default_ports):
             try:
                 plan.append((service, int(p), tls, udp))
             except (TypeError, ValueError):
@@ -51,8 +65,8 @@ def port_plan(cfg):
     add("smb", "ports", "SMB")
     add("nfs", "ports", "NFS")
     add("ftp", "ports", "FTP")
-    if cfg.get("ftp", {}).get("enabled") and cfg["ftp"].get("ftps"):
-        plan.append(("FTP", 990, True, False))  # implicit FTPS
+    if cfg.get("ftp", {}).get("ftps"):
+        add("ftp", "ftps_ports", "FTP", tls=True, default_ports=(990,))
     add("http", "ports", "HTTP")
     add("http", "tls_ports", "HTTPS", tls=True)
     add("rsync", "ports", "RSYNC")
@@ -87,13 +101,15 @@ def port_plan(cfg):
     add("s3", "ports", "S3")
     add("tftp", "ports", "TFTP", udp=True)
 
-    seen, unique = set(), []
-    for e in plan:
-        if (e[0], e[1]) in seen:
-            continue
-        seen.add((e[0], e[1]))
-        unique.append(e)
-    return unique
+    unique = {}
+    for service, port, tls, udp in plan:
+        if (service, port) == ("LDAP", 3269):
+            service, tls = "LDAPS", True
+        key = (TLS_VARIANTS.get(service, service), port)
+        # When both modes are configured for the same service and port, prefer TLS.
+        if key not in unique or tls:
+            unique[key] = (service, port, tls, udp)
+    return list(unique.values())
 
 
 def _find_title(body):
@@ -101,10 +117,12 @@ def _find_title(body):
     return m.group(1).strip() if m else ""
 
 
-def _tcp_open(ip, port, timeout, retries=0):
+def _tcp_open(ip, port, timeout, retries=0, stop=None):
     """True if open. Retries only UNRESPONSIVE (timeout) ports 'retries' times;
     'connection refused' is definitely closed, so no needless waiting."""
     for _ in range(max(0, int(retries)) + 1):
+        if stop is not None and stop.is_set():
+            return False
         try:
             with socket.create_connection((ip, int(port)), timeout=timeout):
                 return True
@@ -197,17 +215,22 @@ def _snmp_sysdescr(data):
 class Scan:
     """Scans a list of IPs in the background; reports results via callbacks.
 
-    on_host(Host), on_progress(scanned, total, responded), on_done(stopped)
+    on_ready(total, unresolved), on_host(Host), on_progress(scanned, total, responded), on_done(stopped)
     callbacks are invoked FROM THE WORKER THREAD; wrap with GLib.idle_add in GTK.
     """
 
-    def __init__(self, ips, cfg, creds, on_host, on_progress, on_done):
-        self.ips = list(ips)
+    def __init__(self, ips, cfg, creds, on_host, on_progress, on_done, on_ready=None):
+        self.targets = ips if isinstance(ips, targets.Targets) else None
+        self.ips = [] if self.targets is not None else list(islice(ips, targets.MAX_TARGETS + 1))
+        count = self.targets.count if self.targets is not None else len(self.ips)
+        if count > targets.MAX_TARGETS:
+            raise ValueError(f"At most {targets.MAX_TARGETS} targets per scan")
         self.settings = cfg
         self.creds = creds
         self.on_host = on_host
         self.on_progress = on_progress
         self.on_done = on_done
+        self.on_ready = on_ready
         self._stop = threading.Event()
         self._thread = None
         self._port_pool = None  # shared port-scan pool (_run sets it up)
@@ -219,6 +242,10 @@ class Scan:
     def stop(self):
         self._stop.set()
 
+    @property
+    def stopping(self):
+        return self._stop.is_set()
+
     def _timeout(self, service):
         section = _SECTION.get(service, "general")
         try:
@@ -227,33 +254,56 @@ class Scan:
             return 5.0
 
     def _run(self):
+        try:
+            if self.stopping:
+                return
+            unresolved = []
+            if self.targets is not None:
+                self.ips, unresolved = targets.expand(self.targets, stop=self._stop)
+            if self.stopping:
+                return
+            if self.on_ready is not None:
+                self.on_ready(len(self.ips), unresolved)
+            if self.ips:
+                self._scan_hosts()
+        finally:
+            self.on_done(self.stopping)
+
+    def _scan_hosts(self):
         plan = port_plan(self.settings)  # TCP + UDP (SNMP/TFTP) together
         total, scanned, responded = len(self.ips), 0, 0
         workers = max(1, int(self.settings.get("general", {}).get("concurrency", 32) or 1))
         show_empty = bool(self.settings.get("general", {}).get("show_empty", False))
         # One shared pool for port scanning: total threads stay ≈ workers + port_concurrency
         # (a separate pool per host would reach workers×port_concurrency).
-        self._port_pool = concurrent.futures.ThreadPoolExecutor(max_workers=self._port_workers())
-        ex = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
-        try:
-            futures = {ex.submit(self._host, ip, plan): ip for ip in self.ips}
-            for f in concurrent.futures.as_completed(futures):
-                if self._stop.is_set():
-                    break
-                scanned += 1
-                try:
-                    h = f.result()
-                except Exception:
-                    h = None
-                if h and (h.shares or show_empty):
-                    if h.shares:
-                        responded += 1
-                    self.on_host(h)
-                self.on_progress(scanned, total, responded)
-        finally:
-            ex.shutdown(wait=False, cancel_futures=True)
-            self._port_pool.shutdown(wait=False, cancel_futures=True)
-        self.on_done(self._stop.is_set())
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self._port_workers()) as port_pool:
+            self._port_pool = port_pool
+            ex = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+            try:
+                ips = iter(self.ips)
+                pending = {ex.submit(self._host, ip, plan) for ip in islice(ips, workers) if not self.stopping}
+                while pending and not self.stopping:
+                    done, pending = concurrent.futures.wait(pending, return_when=concurrent.futures.FIRST_COMPLETED)
+                    for future in done:
+                        if self.stopping:
+                            break
+                        scanned += 1
+                        try:
+                            host = future.result()
+                        except Exception:
+                            host = None
+                        if host and (host.shares or show_empty):
+                            responded += bool(host.shares)
+                            self.on_host(host)
+                        self.on_progress(scanned, total, responded)
+                    for ip in islice(ips, len(done)):
+                        if self.stopping:
+                            break
+                        pending.add(ex.submit(self._host, ip, plan))
+            finally:
+                # Host jobs can be waiting on port jobs, so drain them before closing the port pool.
+                ex.shutdown(wait=True, cancel_futures=True)
+        self._port_pool = None
 
     def _port_workers(self):
         try:
@@ -292,9 +342,13 @@ class Scan:
         if self._stop.is_set():
             return Host(ip)
         self._throttle()
+        if self.stopping:
+            return Host(ip)
         # Ping sweep is opt-in (off by default): no ICMP is sent unless the user enables it,
         # so a host that blocks or ignores ICMP is still port-scanned.
         if self.settings.get("general", {}).get("ping_first") and not self._alive(ip):
+            return Host(ip)
+        if self.stopping:
             return Host(ip)
         tcp = [e for e in plan if not e[3]]
         udp = [e for e in plan if e[3]]
@@ -303,7 +357,9 @@ class Scan:
             service, port, tls, _udp = e
             if self._stop.is_set():
                 return None
-            return (service, port, tls) if _tcp_open(ip, port, self._timeout(service), self._retries(service)) else None
+            if _tcp_open(ip, port, self._timeout(service), self._retries(service), stop=self._stop):
+                return service, port, tls
+            return None
 
         # TCP port-scan phase: parallel in the shared pool (the real bottleneck is waiting on
         # closed/filtered ports). Without a pool (direct test call) it runs serially.
@@ -313,7 +369,7 @@ class Scan:
             result = [_try(e) for e in tcp]
         open_ = [s for s in result if s]
 
-        # TCP enumeration phase: SERIALLY per host (the lockout-avoiding "once per host" rule).
+        # Enumerate the open TCP ports in plan order.
         for service, port, tls in open_:
             if self._stop.is_set():
                 break
@@ -324,7 +380,8 @@ class Scan:
             try:
                 shares += self._enum(ip, service, port, tls)
             except Exception:
-                shares.append(Share("", service, "Responding", False, int(port)))
+                shares.append(Share("", service, "Responding", False, int(port),
+                                    tls=tls if service in ("FTP", "WINRM") else None))
 
         # UDP (SNMP/TFTP): connectionless; a result is added only if it responds.
         for service, port, _tls, _udp in udp:
@@ -334,7 +391,7 @@ class Scan:
                 shares += self._enum_udp(ip, service, port)
             except Exception:
                 pass
-        return Host(ip, _resolve_name(ip) if shares else "", shares)
+        return Host(ip, _resolve_name(ip) if shares and not self.stopping else "", shares)
 
     def _enum_udp(self, ip, service, port):
         if service == "SNMP":
@@ -344,7 +401,7 @@ class Scan:
         return []
 
     def _snmp(self, ip, port):
-        """Tries the selected community strings; a response = readable with that string (v2c)."""
+        """Report a response without treating the extracted text as proof of access."""
         snmp = self.settings.get("snmp", {})
         names = [c for c in ("public", "private", "community", "manager") if snmp.get(c, True)]
         timeout = self._timeout("SNMP")
@@ -354,8 +411,7 @@ class Scan:
             resp = self._snmp_get(ip, port, c, timeout)
             if resp is not None:
                 desc = resp if snmp.get("sysdescr", True) else ""
-                title = (c + (" · " + desc if desc else ""))[:80]
-                return [Share("", "SNMP", "Readable via community", True, int(port), title=title)]
+                return [Share("", "SNMP", "Responding", False, int(port), title=desc[:80])]
         return []
 
     def _tftp(self, ip, port):
@@ -368,12 +424,12 @@ class Scan:
             if self._stop.is_set():
                 break
             op = self._tftp_rrq(ip, port, name, timeout)
-            if op is None:
+            if op not in (3, 5):
                 continue
             alive = True
             if op == 3 and name != probe:  # DATA: file readable
                 return [Share(name, "TFTP", "File readable", True, int(port))]
-        return [Share("", "TFTP", "Responding", True, int(port))] if alive else []
+        return [Share("", "TFTP", "Responding", False, int(port))] if alive else []
 
     @staticmethod
     def _tftp_rrq(ip, port, name, timeout):
@@ -437,12 +493,14 @@ class Scan:
             return self._s3(ip, port)
         if service == "AFP":
             return self._afp(ip, port)
+        if service == "TELNET" and not self.settings.get("telnet", {}).get("banner", True):
+            return [Share("", service, "Responding", False, int(port))]
         if service in _BANNER:
             return _read_banner(ip, port, tls, service, self._timeout(service))
         return [Share("", service, "Responding", False, int(port))]
 
     def _db(self, ip, service, port):
-        """Password-less access check (if enabled): Redis, Elasticsearch, MongoDB."""
+        """Run the configured access checks or report the open port."""
         if self.settings.get("db", {}).get("no_password", True):
             timeout = self._timeout(service)
             if service == "REDIS":
@@ -470,20 +528,17 @@ class Scan:
         return [Share("", "REDIS", "Responding", False, int(port))]
 
     def _elastic(self, ip, port, timeout):
-        import urllib.error
-        import urllib.request
-        req = urllib.request.Request("http://%s:%s/" % (ip, int(port)), headers={"User-Agent": "sharehunt"})
+        req = urlrequest.Request("http://%s:%s/" % (ip, int(port)), headers={"User-Agent": "sharehunt"})
+        access = "Responding"
         try:
-            r = urllib.request.urlopen(req, timeout=timeout)
-            r.read(200)
-            r.close()
-            return [Share("", "ELASTIC", "No password", True, int(port))]
-        except urllib.error.HTTPError as e:
-            if e.code in (401, 403):
-                return [Share("", "ELASTIC", "Password required", False, int(port))]
-            return [Share("", "ELASTIC", "Responding", False, int(port))]
+            with _target_http_opener().open(req, timeout=timeout) as response:
+                access = f"HTTP {response.getcode()}"
+        except urlerror.HTTPError as e:
+            with e:
+                access = {401: "Authentication required", 403: "Access denied"}.get(e.code, f"HTTP {e.code}")
         except OSError:
-            return [Share("", "ELASTIC", "Responding", False, int(port))]
+            pass
+        return [Share("", "ELASTIC", access, False, int(port))]
 
     @staticmethod
     def _bson(doc):
@@ -574,7 +629,7 @@ class Scan:
             ehlo = self._recv(s)
             if smtp.get("starttls", True) and "STARTTLS" in ehlo.upper():
                 features.append("STARTTLS")
-            if smtp.get("relay", False):
+            if smtp.get("relay", False) and not self.stopping:
                 relay = self._smtp_relay(s)
             try:
                 s.sendall(b"QUIT\r\n")
@@ -650,20 +705,20 @@ class Scan:
 
     def _s3(self, ip, port):
         """S3/MinIO: is anonymous GET / listing open (ListBucketResult) or is it denied."""
-        import urllib.error
-        import urllib.request
+        if not self.settings.get("s3", {}).get("public_buckets", True):
+            return [Share("", "S3", "Responding", False, int(port))]
         timeout = self._timeout("S3")
-        req = urllib.request.Request("http://%s:%s/" % (ip, int(port)), headers={"User-Agent": "sharehunt"})
+        req = urlrequest.Request("http://%s:%s/" % (ip, int(port)), headers={"User-Agent": "sharehunt"})
         try:
-            r = urllib.request.urlopen(req, timeout=timeout)
-            body = r.read(2048).decode("latin-1", "replace")
-            server = r.headers.get("Server", "")
-            r.close()
-        except urllib.error.HTTPError as e:
+            with _target_http_opener().open(req, timeout=timeout) as r:
+                body = r.read(2048).decode("latin-1", "replace")
+                server = r.headers.get("Server", "")
+        except urlerror.HTTPError as e:
             body = ""
             try:
-                body = e.read(1024).decode("latin-1", "replace")
-            except Exception:
+                with e:
+                    body = e.read(1024).decode("latin-1", "replace")
+            except OSError:
                 pass
             if "AccessDenied" in body or e.code in (401, 403):
                 return [Share("", "S3", "Access denied", False, int(port))]
@@ -717,8 +772,10 @@ class Scan:
                 s.close()
         version = hello.decode("latin-1", "replace").strip()
         title = version if vnc.get("method", True) else ""
-        if vnc.get("no_password", True) and 1 in types:
-            return [Share("", "VNC", "No-auth access", True, int(port), title=title)]
+        if 1 in types:
+            if vnc.get("no_password", True):
+                return [Share("", "VNC", "No-auth access", True, int(port), title=title)]
+            return [Share("", "VNC", "Responding", False, int(port), title=title)]
         if types:
             return [Share("", "VNC", "Password required", False, int(port), title=title)]
         return [Share("", "VNC", "Responding", False, int(port), title=title)]
@@ -765,7 +822,7 @@ class Scan:
             s.sendall(req.encode())
             data = s.recv(2048).decode("latin-1", "replace")
         except OSError:
-            return [Share("", "WINRM", "Responding", False, int(port))]
+            return [Share("", "WINRM", "Responding", False, int(port), tls=tls)]
         finally:
             if s is not None:
                 s.close()
@@ -777,8 +834,8 @@ class Scan:
                     methods.append(line.split(":", 1)[1].strip())
         title = "; ".join(methods)[:80]
         if " 401" in status:
-            return [Share("", "WINRM", "Authentication required", False, int(port), title=title)]
-        return [Share("", "WINRM", "Responding", False, int(port), title=title)]
+            return [Share("", "WINRM", "Authentication required", False, int(port), title=title, tls=tls)]
+        return [Share("", "WINRM", "Responding", False, int(port), title=title, tls=tls)]
 
     def _smb(self, ip, port):
         if not shutil.which("smbclient"):
@@ -786,10 +843,10 @@ class Scan:
         smb, timeout = self.settings.get("smb", {}), self._timeout("SMB")
         level = settings.SMB_COVERAGE.get(smb.get("min_version"), 4)
         minp = _SMB_MIN.get(level, "NT1")
-        # One session type per host: account > anonymous > guest (least lockout/trace).
+        # Use the first applicable session type for the selected SMB port.
         cred_arg, env = None, None
-        account = self.creds.account("smb") if self.creds else None
-        if account and smb.get("account", True) and getattr(account, "username", ""):
+        account = scan_account(self.settings, self.creds, "SMB")
+        if account:
             name = f"{account.domain}\\{account.username}" if account.domain else account.username
             # Password via the PASSWD env var, not the command line (not visible in ps, not written to disk).
             cred_arg = ["-U", name]
@@ -813,6 +870,8 @@ class Scan:
             return [Share("", "SMB", "Responding", False, int(port))]
         shares = []
         for line in r.stdout.splitlines():
+            if self.stopping:
+                return shares
             parts = line.split("|")
             if len(parts) < 2:
                 continue
@@ -823,20 +882,11 @@ class Scan:
                 continue
             if name.endswith("$") and not smb.get("admin_shares", True):
                 continue
-            can_read = self._smb_read(ip, name, cred_arg, common, timeout, env)
-            shares.append(Share(name, "SMB", "Read" if can_read else "Denied", can_read, int(port)))
+            shares.append(Share(name, "SMB", "Listed (read access unchecked)", False, int(port)))
         if not shares:
-            return [Share("", "SMB", "Listing failed", False, int(port), title="Session required")]
+            access = "Listing failed" if r.returncode else "No visible shares"
+            return [Share("", "SMB", access, False, int(port))]
         return shares
-
-    def _smb_read(self, ip, name, cred_arg, common, timeout, env=None):
-        # Read-only test: 'ls'. NOTHING is written to the target.
-        try:
-            r = subprocess.run(["smbclient", "-g"] + cred_arg + ["//%s/%s" % (ip, name), "-c", "ls"] + common,
-                               capture_output=True, text=True, timeout=timeout + 6, env=env)
-            return r.returncode == 0
-        except Exception:
-            return False
 
     def _nfs(self, ip, port):
         if not shutil.which("showmount"):
@@ -844,8 +894,10 @@ class Scan:
         timeout, nfs = self._timeout("NFS"), self.settings.get("nfs", {})
         try:
             r = subprocess.run(["showmount", "-e", ip], capture_output=True, text=True, timeout=timeout + 4)
-        except Exception:
-            return [Share("", "NFS", "Responding", False, int(port))]
+        except (OSError, subprocess.SubprocessError):
+            return [Share("", "NFS", "Export query failed", False, int(port))]
+        if r.returncode:
+            return [Share("", "NFS", "Export query failed", False, int(port))]
         shares = []
         for line in r.stdout.splitlines():
             if line.startswith("Export list"):
@@ -857,9 +909,7 @@ class Scan:
             anyone = ("*" in cl) or (cl == "") or ("everyone" in cl.lower())
             if not anyone and not nfs.get("restricted", True):
                 continue
-            # highlight: mark a public export in green (if off, just list it)
-            highlighted = anyone and nfs.get("highlight", True)
-            shares.append(Share(path, "NFS", "Public" if anyone else cl, highlighted, int(port)))
+            shares.append(Share(path, "NFS", "Public" if anyone else cl, anyone, int(port)))
         return shares or [Share("", "NFS", "No exports", False, int(port))]
 
     def _rsync(self, ip, port):
@@ -900,7 +950,7 @@ class Scan:
         return shares or [Share("", "RSYNC", "Responding", False, int(port), title=hello[:80])]
 
     def _ftp(self, ip, port, tls=False):
-        if tls:  # implicit FTPS (990): encrypted, only its presence is reported
+        if tls:  # implicit FTPS: encrypted, only its presence is reported
             timeout = self._timeout("FTP")
             s = None
             try:
@@ -909,18 +959,18 @@ class Scan:
                 s = ssl._create_unverified_context().wrap_socket(s)
                 banner = self._recv(s).strip()[:80]
             except OSError:
-                return [Share("", "FTP", "Responding", False, int(port))]
+                return [Share("", "FTP", "Responding", False, int(port), tls=True)]
             finally:
                 if s is not None:
                     s.close()
-            return [Share("/", "FTP", "Encrypted (FTPS)", False, int(port), title=banner)]
+            return [Share("/", "FTP", "Encrypted (FTPS)", False, int(port), title=banner, tls=True)]
         import ftplib
         ftp, timeout = self.settings.get("ftp", {}), self._timeout("FTP")
         attempts = []
         if ftp.get("anonymous", True):
             attempts.append(("anonymous", "anonymous@example.com"))
-        account = self.creds.account("ftp") if self.creds else None
-        if account and getattr(account, "username", ""):
+        account = scan_account(self.settings, self.creds, "FTP", tls)
+        if account:
             attempts.append((account.username, account.password))
         banner = ""
         for user, pw in attempts:
@@ -932,11 +982,10 @@ class Scan:
                 f.connect(ip, int(port), timeout=timeout)
                 welcome = f.getwelcome() or ""
                 banner = (welcome.splitlines()[0] if welcome else "")[:80]
-                f.set_pasv(ftp.get("passive", True))
                 f.login(user, pw)
                 f.quit()
                 access = "Anonymous" if user == "anonymous" else "Login: %s" % user
-                return [Share("/", "FTP", access, True, int(port), title=banner)]
+                return [Share("/", "FTP", access, True, int(port), title=banner, tls=False)]
             except ftplib.error_perm:
                 try:
                     f.close()
@@ -945,11 +994,9 @@ class Scan:
                 continue
             except Exception:
                 break
-        return [Share("/", "FTP", "Account required", False, int(port), title=banner)]
+        return [Share("/", "FTP", "Account required", False, int(port), title=banner, tls=False)]
 
     def _http(self, ip, port, tls):
-        import urllib.error
-        import urllib.request
         service = "HTTPS" if tls else "HTTP"
         timeout, hcfg = self._timeout(service), self.settings.get("http", {})
         url = "%s://%s:%s/" % ("https" if tls else "http", ip, int(port))
@@ -960,51 +1007,46 @@ class Scan:
                 ctx.check_hostname = False
                 ctx.verify_mode = ssl.CERT_NONE
 
-        class _NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self, *a, **k):
-                return None  # don't follow redirects
-
-        handlers = [_NoRedirect()]
-        if ctx is not None:
-            handlers.append(urllib.request.HTTPSHandler(context=ctx))
-        opener = urllib.request.build_opener(*handlers)
-        req = urllib.request.Request(url, method="GET", headers={"User-Agent": "sharehunt"})
+        opener = _target_http_opener(ctx)
+        req = urlrequest.Request(url, method="GET", headers={"User-Agent": "sharehunt"})
         body, server, code = "", "", 0
         try:
-            r = opener.open(req, timeout=timeout)
-            body = r.read(20000).decode("utf-8", "replace")
-            server = r.headers.get("Server", "") or ""
-            code = getattr(r, "status", 0) or r.getcode()
-            r.close()
-        except urllib.error.HTTPError as e:
+            with opener.open(req, timeout=timeout) as r:
+                body = r.read(20000).decode("utf-8", "replace")
+                server = r.headers.get("Server", "") or ""
+                code = r.getcode()
+        except urlerror.HTTPError as e:
             code = e.code
             server = (e.headers.get("Server", "") if e.headers else "") or ""
             try:
-                body = e.read(20000).decode("utf-8", "replace")
-            except Exception:
+                with e:
+                    body = e.read(20000).decode("utf-8", "replace")
+            except OSError:
                 body = ""
         except Exception:
             return [Share("/", service, "Responding", False, int(port))]
-        title = (_find_title(body) or server or "")[:80]
+        title = (_find_title(body) or server)[:80] if hcfg.get("page_title", True) else ""
         gl = body.lower()
-        listing = hcfg.get("listing", True) and ("index of /" in gl or ">parent directory<" in gl
-                                                 or 'id="indexlist"' in gl or "directory listing for" in gl)
-        webdav = hcfg.get("webdav", True) and self._webdav(opener, url, timeout)
+        listing = 200 <= code < 300 and hcfg.get("listing", True) and (
+            "index of /" in gl or ">parent directory<" in gl or 'id="indexlist"' in gl
+            or "directory listing for" in gl
+        )
+        webdav = hcfg.get("webdav", True) and not self.stopping and self._webdav(opener, url, timeout)
         if listing:
             access, ok = "Open directory", True
         elif webdav:
-            access, ok = "WebDAV open", True
+            access, ok = "WebDAV supported", False
         else:
             access, ok = ("HTTP %s" % code if code else "Responding"), False
         return [Share("/", service, access, ok, int(port), title=title)]
 
     def _webdav(self, opener, url, timeout):
-        import urllib.request
-        req = urllib.request.Request(url, method="OPTIONS", headers={"User-Agent": "sharehunt"})
+        req = urlrequest.Request(url, method="OPTIONS", headers={"User-Agent": "sharehunt"})
         try:
-            r = opener.open(req, timeout=timeout)
-            dav = bool(r.headers.get("DAV"))
-            r.close()
-            return dav
-        except Exception:
+            with opener.open(req, timeout=timeout) as r:
+                return bool(r.headers.get("DAV"))
+        except urlerror.HTTPError as e:
+            e.close()
+            return False
+        except OSError:
             return False
