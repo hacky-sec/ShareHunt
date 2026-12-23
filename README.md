@@ -47,7 +47,7 @@ without running a dozen separate commands.
 ## Install (Debian / Ubuntu)
 
 ```bash
-sudo apt install ./sharehunt_1.1_all.deb
+sudo apt install ./sharehunt_1.1.1_all.deb
 ```
 
 This installs the `sharehunt` command and a **ShareHunt** entry in your application menu.
