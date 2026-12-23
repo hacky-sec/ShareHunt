@@ -61,6 +61,7 @@ class MainWindow(Gtk.ApplicationWindow):
         Gtk.StyleContext.add_provider_for_display(self.get_display(), style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         for name, handler in (("from_file", self._from_file), ("export", self._export), ("settings", self._settings_dialog),
                               ("credentials", self._credentials_dialog), ("about", self._about), ("scan", self._scan),
+                              ("save_results", self._save_results), ("open_results", self._open_results),
                               ("open", self._open), ("address", self._address), ("command", self._command)):
             a = Gio.SimpleAction.new(name, None)
             a.connect("activate", lambda _a, _p, f=handler: f())
@@ -73,7 +74,8 @@ class MainWindow(Gtk.ApplicationWindow):
     def _build(self):
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         menu = Gio.Menu()
-        for title, items in (("File", (("Load targets from file…", "win.from_file"), ("Export…", "win.export"), ("Quit", "app.quit"))),
+        for title, items in (("File", (("Load targets from file…", "win.from_file"), ("Open results…", "win.open_results"),
+                                       ("Save results…", "win.save_results"), ("Export…", "win.export"), ("Quit", "app.quit"))),
                              ("Settings", (("Settings…", "win.settings"), ("Credentials…", "win.credentials"))),
                              ("Help", (("About", "win.about"),))):
             sub = Gio.Menu()
@@ -115,11 +117,14 @@ class MainWindow(Gtk.ApplicationWindow):
         fi.append(self.filter_count)
         self.filter_button.set_child(fi)
         self.filter_button.connect("toggled", self._toggle_filter)
-        self.accessible = Gtk.CheckButton(label=t("Only accessible"), hexpand=True)
+        self.search = Gtk.SearchEntry(hexpand=True, placeholder_text=t("Search host, share, service…"))
+        self.search.connect("search-changed", lambda _e: self.refresh())
+        self.accessible = Gtk.CheckButton(label=t("Only accessible"))
         self.accessible.connect("toggled", lambda _c: self.refresh())
         self.collapse = Gtk.Button()
         self.collapse.connect("clicked", self._collapse)
         topf.append(self.filter_button)
+        topf.append(self.search)
         topf.append(self.accessible)
         topf.append(self.collapse)
         flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, hexpand=True, column_spacing=14, row_spacing=4,
@@ -148,7 +153,12 @@ class MainWindow(Gtk.ApplicationWindow):
             k = Gtk.ColumnViewColumn(title=title, factory=f, resizable=column != "action", expand=not width)
             if width:
                 k.set_fixed_width(width)
+            if column != "action":
+                # Sorting applies within each level (subnet rows, machines, shares).
+                k.set_sorter(Gtk.CustomSorter.new(self._sorter_for(column)))
             self.table.append_column(k)
+        # Wrap the clicked-column sorter so it sorts the tree level by level.
+        self.row_sorter = Gtk.TreeListRowSorter.new(self.table.get_sorter())
         outer.append(Gtk.ScrolledWindow(child=self.table, vexpand=True))
         outer.append(Gtk.Separator())
 
@@ -268,28 +278,51 @@ class MainWindow(Gtk.ApplicationWindow):
                 enabled.add(b[0].upper())
         self.filter_count.set_text(f"({len(enabled)}/{sum(self.cfg[b[0]]['enabled'] for b in settings.SCHEMA[1:])})")
         self.visible = results.filter_results(self.hosts, enabled, self.accessible.get_active())
+        self.visible = results.search(self.visible, self.search.get_text())
         self.groups = results.group_by(self.visible)
         root = Gio.ListStore(item_type=Row)
         for g in self.groups:
             root.append(Row(group=g))
         self.tree = Gtk.TreeListModel.new(root, False, True, self._children)
+        # Drop the previous rows' expand handlers first: when old rows are freed they emit
+        # notify::expanded(False), which would otherwise pollute self.collapsed.
+        for row, hid in getattr(self, "_handlers", []):
+            row.disconnect(hid)
         # autoexpand opens all rows; collapse the ones that should be closed and listen.
         # Without a kept reference GTK drops rows and the expanded notification is lost.
-        self.rows_ref, i = [], 0
+        self.rows_ref, self._handlers, i = [], [], 0
         while i < self.tree.get_n_items():
             branch = self.tree.get_row(i)
             self.rows_ref.append(branch)
             s = branch.get_item()
             if s.group or not s.share:  # only expandable rows
-                branch.connect("notify::expanded", self._expanded)
+                self._handlers.append((branch, branch.connect("notify::expanded", self._expanded)))
                 if s.key() in self.collapsed:
                     branch.set_expanded(False)  # removes the rows beneath it from the list
             i += 1
-        self.selection = Gtk.SingleSelection(model=self.tree, autoselect=False, can_unselect=True)
+        # Column sorting reorders the display; the tree above keeps the expand/collapse state.
+        sort_model = Gtk.SortListModel.new(self.tree, self.row_sorter)
+        self.selection = Gtk.SingleSelection(model=sort_model, autoselect=False, can_unselect=True)
         self.table.set_model(self.selection)
         self.counter.set_text(f"{len(self.visible)} " + t("hosts") + ", "
                               + results.summary([s for h in self.visible for s in h.shares]))
         self._collapse_label()
+
+    def _sorter_for(self, column):
+        """Returns a compare(a, b) for two Row items; used per tree level."""
+        def key(r):
+            if column == "place":
+                if r.group:
+                    return results._ip_key(r.group[0].split("/")[0])
+                if r.host and not r.share:
+                    return results._ip_key(r.host.ip)
+                return (2, (r.share.display_name or "").lower())
+            return (r.text(column) or "").lower()
+
+        def compare(a, b, _user=None):
+            ka, kb = key(a), key(b)
+            return (ka > kb) - (ka < kb)
+        return compare
 
     @staticmethod
     def _children(s):
@@ -493,6 +526,38 @@ class MainWindow(Gtk.ApplicationWindow):
             self.status.set_text(t("Exported: ") + path)
         except (OSError, TypeError) as e:
             self.status.set_text(t("Export failed: ") + str(e))
+
+    def _save_results(self):
+        self.picker = Gtk.FileChooserNative(title=t("Save results"), transient_for=self, action=Gtk.FileChooserAction.SAVE)
+        self.picker.set_current_name("scan.sharehunt.json")
+        self.picker.connect("response", lambda d, r: r == Gtk.ResponseType.ACCEPT and self._write_results(d.get_file().get_path()))
+        self.picker.show()
+
+    def _write_results(self, path):
+        try:
+            results.save_hosts(self.hosts, path)
+            self.status.set_text(t("Results saved: ") + path)
+        except (OSError, TypeError) as e:
+            self.status.set_text(t("Couldn't save results: ") + str(e))
+
+    def _open_results(self):
+        self.picker = Gtk.FileChooserNative(title=t("Open results"), transient_for=self, action=Gtk.FileChooserAction.OPEN)
+        f = Gtk.FileFilter()
+        f.set_name("ShareHunt JSON")
+        f.add_pattern("*.json")
+        self.picker.add_filter(f)
+        self.picker.connect("response", lambda d, r: r == Gtk.ResponseType.ACCEPT and self._read_results(d.get_file().get_path()))
+        self.picker.show()
+
+    def _read_results(self, path):
+        try:
+            hosts = results.load_hosts(path)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            self.status.set_text(t("Couldn't open results: ") + str(e))
+            return
+        self.hosts, self.collapsed = hosts, set()
+        self.refresh()
+        self.status.set_text(t("Results loaded: ") + f"{len(hosts)} " + t("hosts") + f" ({os.path.basename(path)})")
 
     def _settings_dialog(self):
         Options(self, self.cfg, self._apply_settings).present()

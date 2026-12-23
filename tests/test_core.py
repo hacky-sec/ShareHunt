@@ -224,3 +224,39 @@ def test_group_by_splits_into_subnets_and_sorts():
 def test_group_by_sample_data_two_groups():
     groups = results.group_by(SAMPLE)
     assert [e for e, _ in groups] == ["10.0.0.0/24", "10.0.5.0/24"]
+
+
+def test_save_and_load_roundtrip(tmp_path):
+    p = tmp_path / "scan.sharehunt.json"
+    results.save_hosts(SAMPLE, p)
+    back = results.load_hosts(p)
+    assert [h.ip for h in back] == [h.ip for h in SAMPLE]
+    assert [h.name for h in back] == [h.name for h in SAMPLE]
+    first = back[1].shares  # nas
+    assert (first[0].name, first[0].service, first[0].accessible) == ("/export/ortak", "NFS", True)
+    assert back[1].shares[3].port == 80 and back[1].shares[3].title == "Synology DiskStation"
+    # reloaded shares behave like originals (kind/group/address)
+    assert results.summary(back[1].shares) == results.summary(SAMPLE[1].shares)
+
+
+def test_search_matches_host_and_share_fields():
+    # host name
+    r = results.search(SAMPLE, "nas")
+    assert [h.ip for h in r] == ["10.0.0.20"] and len(r[0].shares) == 6  # all shares kept
+    # share name substring keeps only matching shares
+    r = results.search(SAMPLE, "muhasebe")
+    assert len(r) == 1 and [s.name for s in r[0].shares] == ["Muhasebe"]
+    # service
+    r = results.search(SAMPLE, "redis")
+    assert len(r) == 1 and r[0].shares[0].service == "REDIS"
+    # ip substring
+    assert [h.ip for h in results.search(SAMPLE, "10.0.5.")] == ["10.0.5.21", "10.0.5.60"]
+    # empty query returns everything
+    assert results.search(SAMPLE, "   ") is SAMPLE
+    # no match
+    assert results.search(SAMPLE, "zzz-nope") == []
+
+
+def test_search_is_case_insensitive():
+    assert [h.ip for h in results.search(SAMPLE, "FS01")] == ["10.0.0.12"]
+    assert [h.ip for h in results.search(SAMPLE, "diskstation")] == ["10.0.0.20"]  # from title

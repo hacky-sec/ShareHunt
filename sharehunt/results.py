@@ -161,6 +161,49 @@ def filter_results(hosts, services, only_accessible):
     return out
 
 
+def search(hosts, query):
+    """Keeps hosts/shares matching the text (case-insensitive) across ip, name,
+    service, access and title. A host whose ip/name matches keeps all its shares."""
+    q = query.strip().lower()
+    if not q:
+        return hosts
+    out = []
+    for h in hosts:
+        if q in h.ip.lower() or q in h.name.lower():
+            out.append(h)
+            continue
+        kept = [s for s in h.shares
+                if q in s.name.lower() or q in s.service.lower()
+                or q in s.access.lower() or q in (s.title or "").lower()]
+        if kept:
+            out.append(Host(h.ip, h.name, kept))
+    return out
+
+
+def save_hosts(hosts, path):
+    """Saves a scan to JSON so it can be reopened later (passwords are never in results)."""
+    data = {"version": 1,
+            "hosts": [{"ip": h.ip, "name": h.name,
+                       "shares": [{"name": s.name, "service": s.service, "access": s.access,
+                                   "accessible": s.accessible, "port": s.port, "title": s.title}
+                                  for s in h.shares]}
+                      for h in hosts]}
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def load_hosts(path):
+    """Reads a scan saved by save_hosts back into Host/Share objects."""
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    hosts = []
+    for h in data["hosts"]:
+        shares = [Share(s["name"], s["service"], s["access"], bool(s["accessible"]),
+                        int(s.get("port", 0)), s.get("title", "")) for s in h.get("shares", [])]
+        hosts.append(Host(h["ip"], h.get("name", ""), shares))
+    return hosts
+
+
 def export_(hosts, path, fmt):
     rows = [{"ip": h.ip, "name": h.name, "service": s.service,
              "port": str(s.port or DEFAULT_PORT.get(s.service, "")), "share": s.name, "title": s.title,
