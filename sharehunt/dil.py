@@ -1,0 +1,277 @@
+"""Arayüz dili: Türkçe kaynak, İngilizce sözlük. Teknik terimler çevrilmez.
+
+C(tr) görüntüleme sırasında çağrılır: dil İngilizce'yse karşılığını, sözlükte
+yoksa Türkçesini döndürür. Böylece çevrilmemiş metin bozulmadan görünür.
+"""
+
+SECENEKLER = ("Türkçe", "English")
+AKTIF = "Türkçe"
+
+
+def ayarla(ad):
+    global AKTIF
+    AKTIF = ad if ad in SECENEKLER else "Türkçe"
+
+
+def C(tr):
+    if AKTIF == "Türkçe":
+        return tr
+    return _EN.get(tr, tr)
+
+
+_EN = {
+    # Pencere ve menü
+    "Paylaşım tarayıcı": "Share Scanner",
+    "Dosya": "File",
+    "Seçenekler": "Settings",
+    "Yardım": "Help",
+    "Hedefleri dosyadan al…": "Load targets from file…",
+    "Dışa aktar…": "Export…",
+    "Çık": "Quit",
+    "Seçenekler…": "Settings…",
+    "Kimlik bilgileri…": "Credentials…",
+    "Hakkında": "About",
+    # Araç çubuğu
+    "IP aralığı": "IP range",
+    "Hedefleri dosyadan al": "Load targets from file",
+    "Taramayı başlat": "Start scan",
+    "Durdur": "Stop",
+    "Kimlik bilgileri": "Credentials",
+    "Dışa aktar": "Export",
+    # Filtre
+    "Protokol filtrelerini aç/kapat": "Toggle protocol filters",
+    "Protokoller": "Protocols",
+    "Sadece erişilebilir": "Only accessible",
+    "Tümünü daralt": "Collapse all",
+    "Tümünü genişlet": "Expand all",
+    # Sütunlar
+    "IP adresi / paylaşım": "IP address / share",
+    "Ad": "Name",
+    "Servis": "Service",
+    "Erişim": "Access",
+    # Satır eylemleri
+    "Dosya yöneticisinde aç": "Open in file manager",
+    "Adresi kopyala": "Copy address",
+    "Komutu kopyala": "Copy command",
+    "Uzak masaüstünde aç": "Open in remote desktop",
+    "Tarayıcıda aç": "Open in browser",
+    # Durum çubuğu
+    "Hazır (örnek veri)": "Ready (example data)",
+    "Geçerli bir IP, subnet veya aralık yaz": "Enter a valid IP, subnet or range",
+    "Durduruluyor…": "Stopping…",
+    "Çözülebilen hedef yok: ": "No resolvable targets: ",
+    "Taranıyor: ": "Scanning: ",
+    "makine": "hosts",
+    "yanıt verdi": "responded",
+    "Tarama bitti": "Scan finished",
+    "Tarama durduruldu": "Scan stopped",
+    "makinede sonuç bulundu": "hosts returned results",
+    "ad çözülemedi": "names unresolved",
+    "hedef hazır": "targets ready",
+    "hatalı girdi": "invalid entries",
+    "satır": "line",
+    "Bu servis buradan açılmaz, komutu kopyalayıp terminalde kullan":
+        "This service can't be opened here; copy the command and use it in a terminal",
+    "Örnek veri olduğu için açılmadı: ": "Not opened (example data): ",
+    "Açılamadı: ": "Couldn't open: ",
+    "Kopyalandı: ": "Copied: ",
+    "Dışa aktarıldı: ": "Exported: ",
+    "Dışa aktarılamadı: ": "Export failed: ",
+    "Dosya okunamadı: ": "Couldn't read file: ",
+    "Seçenekler kaydedildi": "Settings saved",
+    "Seçenekler kaydedilemedi: ": "Couldn't save settings: ",
+    # Özet (tür sözcükleri)
+    "paylaşım": "shares",
+    "web": "web",
+    "servis": "services",
+    # Erişim metinleri (motor + örnek veri)
+    "Okuma": "Read",
+    "Reddedildi": "Denied",
+    "Herkese açık": "Public",
+    "Anonim": "Anonymous",
+    "Yanıt veriyor": "Responding",
+    "Açık dizin": "Open directory",
+    "Giriş sayfası": "Login page",
+    "WebDAV açık": "WebDAV open",
+    "Hesap gerekli": "Account required",
+    "Liste alınamadı": "Listing failed",
+    "Export yok": "No exports",
+    "Oturum gerekli": "Session required",
+    "Port açık (smbclient yok)": "Port open (smbclient missing)",
+    "Port açık (showmount yok)": "Port open (showmount missing)",
+    "Giriş: ": "Login: ",
+    "Parola gerekli": "Password required",
+    "Parolasız": "No password",
+    "NLA zorunlu": "NLA required",
+    "TLS, NLA yok": "TLS, no NLA",
+    "Şifresiz RDP": "Unencrypted RDP",
+    "Kimlik doğrulama gerekli": "Authentication required",
+    "Kimliksiz erişim": "No-auth access",
+    "Anonim bind kapalı": "Anonymous bind denied",
+    "Listelenebilir": "Listable",
+    "Şifreli (FTPS)": "Encrypted (FTPS)",
+    "Anonim listelenebilir": "Anonymous listing",
+    "Erişim reddedildi": "Access denied",
+    "Dosya okunabilir": "File readable",
+    "Hesapsız gönderime açık": "Open relay",
+    "STLS destekli": "STLS supported",
+    "STARTTLS destekli": "STARTTLS supported",
+    "Hedef açık (CHAP yok)": "Target open (no CHAP)",
+    "Misafir erişimi": "Guest access",
+    "Herkese açık kova": "Public bucket",
+    "Anonim bind açık": "Anonymous bind",
+    "Parolasız ekran": "No-password screen",
+    "Açık banner": "Open banner",
+    "public ile okunuyor": "Readable via public",
+    "Topluluk adıyla okunuyor": "Readable via community",
+    "Negotiate; Basic kapalı": "Negotiate; Basic off",
+    "10.0.0.5 ile sınırlı": "Limited to 10.0.0.5",
+    # Seçenekler penceresi
+    "Varsayılan": "Default",
+    "Vazgeç": "Cancel",
+    "Tamam": "OK",
+    "{} taramasını etkinleştir": "Enable {} scan",
+    "{} (kapalı)": "{} (off)",
+    "{} varsayılana döndü": "{} reset to default",
+    "Portları düzeltince kapsam görünür.": "Fix the ports to see coverage.",
+    # Grup başlıkları
+    "Tarama": "Scan",
+    "Sonuçlar": "Results",
+    "Bağlantı": "Connection",
+    "Oturum": "Session",
+    "Kontroller": "Checks",
+    "Windows uyumluluğu": "Windows compatibility",
+    "Portlar (boş bırakılan taranmaz)": "Ports (blank = not scanned)",
+    "Topluluk adları (dene)": "Community strings (try)",
+    # Kategori başlığı
+    "Genel": "General",
+    "Arayüz": "Interface",
+    # Alan etiketleri
+    "Aynı anda taranan makine": "Hosts scanned at once",
+    "Aynı anda taranan port (toplam)": "Ports scanned at once (total)",
+    "Ping'e yanıt vermeyenleri de dene": "Also try hosts that don't answer ping",
+    "Paylaşımı olmayan makineleri göster": "Show hosts with no shares",
+    "Dışa aktarma biçimi": "Export format",
+    "Portlar": "Ports",
+    "Bekleme (sn)": "Timeout (s)",
+    "Yeniden deneme": "Retries",
+    "Windows sürümleri": "Windows versions",
+    "Koruma": "Protection",
+    "Verilen hesap": "Provided account",
+    "Misafir": "Guest",
+    "Yönetim paylaşımlarını göster (C$, ADMIN$)": "Show admin shares (C$, ADMIN$)",
+    "Yazıcıları göster": "Show printers",
+    "Kısıtlı exportları göster": "Show restricted exports",
+    "Herkese açık exportları vurgula": "Highlight public exports",
+    "FTPS sunucularını bildir (990)": "Report FTPS servers (990)",
+    "Anonim giriş": "Anonymous login",
+    "Pasif mod": "Passive mode",
+    "HTTP portları": "HTTP ports",
+    "HTTPS portları": "HTTPS ports",
+    "Sayfa başlığı ve sunucu adı": "Page title and server name",
+    "Açık dizin listesi": "Open directory listing",
+    "WebDAV desteği": "WebDAV support",
+    "Geçersiz sertifikada devam et": "Continue on invalid certificate",
+    "Hesapsız görülebilen modülleri listele": "List modules visible without an account",
+    "Verilen hesapla klasörleri listele": "List folders with the provided account",
+    "SQL Server'ın diğer örneklerini sor (UDP 1434)": "Ask for other SQL Server instances (UDP 1434)",
+    "Parolasız erişimi bildir (MongoDB, Redis, Elasticsearch)":
+        "Report password-less access (MongoDB, Redis, Elasticsearch)",
+    "SMTP portları": "SMTP ports",
+    "SMTPS portları": "SMTPS ports",
+    "Sunucu adı ve sürümünü göster": "Show server name and version",
+    "STARTTLS desteğini göster": "Show STARTTLS support",
+    "Hesapsız gönderime izni dene (e-posta göndermez, iz bırakır)":
+        "Try relaying without an account (sends no email, leaves a trace)",
+    "POP3 portları": "POP3 ports",
+    "POP3S portları": "POP3S ports",
+    "STLS desteğini göster": "Show STLS support",
+    "IMAP portları": "IMAP ports",
+    "IMAPS portları": "IMAPS ports",
+    "LDAP portları": "LDAP ports",
+    "LDAPS portları": "LDAPS ports",
+    "Anonim bind dene": "Try anonymous bind",
+    "Base DN ve naming context'leri oku": "Read base DN and naming contexts",
+    "Sunucu ve etki alanı bilgisi": "Server and domain info",
+    "Parolasız ekranları bildir": "Report password-less screens",
+    "Kimlik doğrulama türünü göster": "Show authentication type",
+    "NLA zorunlu mu göster": "Show whether NLA is required",
+    "Makine adını sertifikadan oku": "Read host name from certificate",
+    "HTTP portu": "HTTP port",
+    "HTTPS portu": "HTTPS port",
+    "Desteklenen kimlik doğrulama yöntemleri": "Supported authentication methods",
+    "Portlar (UDP)": "Ports (UDP)",
+    "Karşılama (banner) metnini göster": "Show greeting (banner) text",
+    "Cihaz adı ve açıklamasını (sysDescr) oku": "Read device name and description (sysDescr)",
+    "Hedef listesini (sendtargets) iste": "Request target list (sendtargets)",
+    "CHAP isteyen hedefleri de göster": "Also show targets requiring CHAP",
+    "Misafir (anonim) birimleri dene": "Try guest (anonymous) volumes",
+    "Birim listesini göster": "Show volume list",
+    "Herkese açık kovaları listele": "List public buckets",
+    "HTTPS üzerinden de dene": "Also try over HTTPS",
+    "Yaygın dosya adlarını dene (iz bırakır)": "Try common file names (leaves a trace)",
+    # SMB kapsam seçenekleri
+    "Tümü (SMB1 - 3.1.1)": "All (SMB1 - 3.1.1)",
+    "2008 ve sonrası (SMB 2.0+)": "2008 and later (SMB 2.0+)",
+    "2012 ve sonrası (SMB 3.0+)": "2012 and later (SMB 3.0+)",
+    "2016 ve sonrası (SMB 3.1.1)": "2016 and later (SMB 3.1.1)",
+    "Otomatik": "Automatic",
+    "İmzalama zorunlu": "Signing required",
+    "Şifreleme zorunlu": "Encryption required",
+    # SMB kapsam cümleleri
+    "445 ve 139 listede yok: standart Windows sunucuları bulunmaz.":
+        "445 and 139 not listed: standard Windows servers won't be found.",
+    "Atlanır: ": "Skipped: ",
+    "İmzalamayı desteklemeyen veya kapatan sunucular atlanır.":
+        "Servers that don't support or disable signing are skipped.",
+    "139 olmadan yalnızca NetBIOS kullanan eski sunucular atlanır.":
+        "Without 139, legacy NetBIOS-only servers are skipped.",
+    "445 olmadan NetBIOS'u kapalı sunucular atlanır.":
+        "Without 445, servers with NetBIOS off are skipped.",
+    "Hepsi kapsanıyor: XP / Server 2003'ten Windows 11 / Server 2025'e.":
+        "All covered: from XP / Server 2003 to Windows 11 / Server 2025.",
+    # Kimlik bilgileri penceresi
+    "Ortak hesap": "Shared account",
+    "Tümünü temizle": "Clear all",
+    "Kullanıcı": "Username",
+    "Parola": "Password",
+    "Anahtar parolası veya parola": "Key passphrase or password",
+    "Etki alanı": "Domain",
+    "Kimlik doğrulama": "Authentication",
+    "Özel anahtar": "Private key",
+    "İsteğe bağlı": "Optional",
+    "Hesap": "Account",
+    "{} için": "For {}",
+    "Anahtar dosyası seç": "Select key file",
+    "Özel anahtar seç": "Select private key",
+    "Yalnızca \"Ortak hesap\" seçili protokollerde kullanılır. Başlangıçta bu sadece SMB'dir.":
+        "Used only on protocols set to \"Shared account\". Initially that is SMB only.",
+    "Parolalar diske kaydedilmez, uygulama kapanınca silinir.":
+        "Passwords aren't saved to disk; they're cleared when the app closes.",
+    "{} taraması Seçenekler'de kapalı.": "{} scanning is off in Settings.",
+    "Seçenekler'de verilen hesabın kullanımı kapalı.": "Use of the provided account is off in Settings.",
+    "Tamam deyince hepsi silinir": "All will be cleared on OK",
+    "Hesapsız": "No account",
+    "Özel hesap": "Custom account",
+    "Yalnızca Kerberos": "Kerberos only",
+    "Yalnızca NTLMv2": "NTLMv2 only",
+    "Hesapsızken Seçenekler'deki misafir ve anonim ayarları geçerlidir.":
+        "When without an account, the guest and anonymous settings in Settings apply.",
+    "FTP parolayı şifrelemeden gönderir.": "FTP sends the password unencrypted.",
+    "Hesap, bulunan her web sunucusuna gönderilir; HTTP'de şifresizdir.":
+        "The account is sent to every web server found; over HTTP it's unencrypted.",
+    "Yalnızca parola isteyen modüllerde kullanılır.": "Used only on modules that require a password.",
+    "Hesap, bulunan her SSH sunucusunda denenir.": "The account is tried on every SSH server found.",
+    "kullanıcı adı yaz veya hesapsız seç": "enter a username or choose no account",
+    "ortak hesap boş": "shared account is empty",
+    "Hesaplar: ": "Accounts: ",
+    "Hesap yok, anonim denenecek": "No account, anonymous will be tried",
+    # port_oku hatası
+    "virgülle ayrılmış geçerli portlar yaz": "enter valid comma-separated ports",
+    # Dosya seçiciler
+    "Hedef dosyası seç": "Select target file",
+    "Metin dosyaları": "Text files",
+    # Hakkında
+    "İç ağdaki açık paylaşımları bulur. Yalnızca yetkili olduğun ağlarda kullan.":
+        "Finds open shares on the internal network. Use only on networks you're authorized to test.",
+}

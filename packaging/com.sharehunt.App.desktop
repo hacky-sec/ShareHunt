@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=ShareHunt
+Name[en]=ShareHunt
+Comment=İç ağdaki açık paylaşımları ve servisleri gösterir
+Comment[en]=Finds open shares and services on the internal network
+Exec=sharehunt
+Icon=com.sharehunt.App
+Terminal=false
+Categories=Network;
+Keywords=sharehunt;smb;nfs;ftp;paylaşım;share;ağ;network;tarayıcı;scanner;
+StartupNotify=true

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="512" height="512" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
+  <title>ShareHunt</title>
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="#10b981"/>
+  <path d="M140 180 h46 l18 20 h58 a10 10 0 0 1 10 10 v68 a10 10 0 0 1 -10 10 h-122 a10 10 0 0 1 -10 -10 v-88 a10 10 0 0 1 10 -10 z" fill="#ffffff"/>
+  <circle cx="294" cy="172" r="17" fill="#bbf7d0"/>
+  <circle cx="222" cy="222" r="140" fill="none" stroke="#ffffff" stroke-width="38"/>
+  <line x1="321" y1="321" x2="430" y2="430" stroke="#ffffff" stroke-width="46" stroke-linecap="round"/>
+</svg>

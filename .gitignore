@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Build output
+/build/
+/dist/
+
+# Local screenshot staging
+/ss_en/
+
+# Editor / OS
+*.swp
+.DS_Store
