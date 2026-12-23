@@ -98,6 +98,19 @@ def test_filter_results():
     assert [(h.ip, len(h.shares)) for h in s] == [("10.0.0.12", 2), ("10.0.0.20", 1)]
 
 
+def test_check_errors_survive_saved_results_and_stay_out_of_accessible_filter(tmp_path):
+    host = Host("192.0.2.1", shares=[
+        Share("", "NFS", results.MISSING_HELPER, False, 2049, title="showmount"),
+        Share("", "HTTPS", results.PROTOCOL_ERROR, False, 443),
+        Share("", "TFTP", results.TIMED_OUT, False, 69),
+    ])
+    path = tmp_path / "errors.json"
+    results.save_hosts([host], path)
+    restored, = results.load_hosts(path)
+    assert restored == host and all(share.failed for share in restored.shares)
+    assert results.filter_results([restored], {"NFS", "HTTP", "TFTP"}, True) == []
+
+
 def test_show_empty_keeps_only_hosts_that_had_no_results():
     empty = Host("192.0.2.1")
     filtered = Host("192.0.2.2", shares=[Share("/", "FTP", "Anonymous", True)])

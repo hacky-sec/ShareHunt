@@ -2,13 +2,15 @@
 import os
 from copy import deepcopy
 
-from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 from . import VERSION, i18n, results, scanner, settings, targets
 from .credentials import Credentials
 from .credentials_window import CredentialsWindow
 from .i18n import t
 from .options import Options
+from .protocols import GROUP_BY_SECTION
+from .result_rows import Row, RowStore
 from .scan_preview import ScanPreview
 
 CSS = """
@@ -25,33 +27,6 @@ ACTIONS = (("open", "folder-open-symbolic", "Open in file manager"), ("address",
            ("command", "utilities-terminal-symbolic", "Copy command"))
 
 
-class Row(GObject.Object):
-    """A row in the tree: a subnet group, a host or a share."""
-
-    def __init__(self, group=None, host=None, share=None):
-        super().__init__()
-        self.group, self.host, self.share = group, host, share
-
-    def key(self):
-        """Stable key for remembering collapse/expand state."""
-        if self.group:
-            return ("g", self.group[0])
-        return ("h", self.host.ip)
-
-    def text(self, column):
-        if self.group:
-            label, members = self.group
-            total = [s for h in members for s in h.shares]
-            count = f"{len(members)} " + t("hosts") + " · " + results.summary(total)
-            return {"name": "", "service": "", "access": count}.get(column, label)
-        h, s = self.host, self.share
-        if s:
-            if column == "access":
-                return t("Login: ") + s.access[7:] if s.access.startswith("Login: ") else t(s.access)
-            return {"name": "", "service": s.service}.get(column, s.display_name)
-        return {"name": h.name, "service": "", "access": results.summary(h.shares)}.get(column, h.ip)
-
-
 class MainWindow(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="ShareHunt", default_width=860, default_height=580)
@@ -60,6 +35,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.scan = None
         self.scan_preview = None
         self._scan_refresh_id = 0
+        self._updating_tree = False
         style = Gtk.CssProvider()
         style.load_from_data(CSS.encode())
         Gtk.StyleContext.add_provider_for_display(self.get_display(), style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -164,6 +140,11 @@ class MainWindow(Gtk.ApplicationWindow):
             self.table.append_column(k)
         # Wrap the clicked-column sorter so it sorts the tree level by level.
         self.row_sorter = Gtk.TreeListRowSorter.new(self.table.get_sorter())
+        self.root_rows = RowStore()
+        self.tree = Gtk.TreeListModel.new(self.root_rows.model, False, True, self._children)
+        sort_model = Gtk.SortListModel.new(self.tree, self.row_sorter)
+        self.selection = Gtk.SingleSelection(model=sort_model, autoselect=False, can_unselect=True)
+        self.table.set_model(self.selection)
         outer.append(Gtk.ScrolledWindow(child=self.table, vexpand=True))
         outer.append(Gtk.Separator())
 
@@ -210,8 +191,17 @@ class MainWindow(Gtk.ApplicationWindow):
         item.set_child(content)
 
     def _bind(self, _f, item, column):
-        branch, w = item.get_item(), item.get_child()
-        s = branch.get_item()
+        branch = item.get_item()
+        row = branch.get_item()
+        if column == "place":
+            item.get_child().set_list_row(branch)
+            if row.children is not None:
+                item.expanded_handler = (branch, branch.connect("notify::expanded", self._expanded))
+        item.row_handler = (row, row.connect("changed", self._paint_cell, item, column))
+        self._paint_cell(row, item, column)
+
+    def _paint_cell(self, s, item, column):
+        w = item.get_child()
         if column == "action":
             w.set_visible(s.share is not None)
             if s.share:
@@ -221,7 +211,6 @@ class MainWindow(Gtk.ApplicationWindow):
                 b.update_property([Gtk.AccessibleProperty.LABEL], [tip or ""])
             return
         if column == "place":
-            w.set_list_row(branch)
             icon = w.get_child().get_first_child()
             icon.set_visible(True)
             icon.set_from_icon_name(self._row_icon(s))
@@ -229,9 +218,12 @@ class MainWindow(Gtk.ApplicationWindow):
         w.set_text(s.text(column))
         if column == "access":
             good = bool(s.share and s.share.accessible)
-            if s.share and s.share.service == "NFS" and not self.cfg["nfs"]["highlight"]:
+            if s.share and s.share.service == "NFS" and not s.highlight_nfs:
                 good = False
-            w.set_css_classes(["success"] if good else ["dim-label"])
+            if s.share and s.share.failed:
+                w.set_css_classes(["error"])
+            else:
+                w.set_css_classes(["success"] if good else ["dim-label"])
 
     _ICON = {"RDP": "video-display-symbolic", "VNC": "video-display-symbolic", "ISCSI": "drive-multidisk-symbolic",
              "LDAP": "system-users-symbolic", "LDAPS": "system-users-symbolic", "SNMP": "network-wired-symbolic",
@@ -271,7 +263,14 @@ class MainWindow(Gtk.ApplicationWindow):
 
     @staticmethod
     def _unbind(_f, item, column):
+        row, handler = item.row_handler
+        row.disconnect(handler)
+        item.row_handler = None
         if column == "place":
+            if getattr(item, "expanded_handler", None):
+                branch, handler = item.expanded_handler
+                branch.disconnect(handler)
+                item.expanded_handler = None
             item.get_child().set_list_row(None)
 
     # --- table
@@ -282,36 +281,24 @@ class MainWindow(Gtk.ApplicationWindow):
             visible = self.cfg[b[0]]["enabled"]
             c.get_parent().set_visible(visible)
             if visible and c.get_active():
-                enabled.add(b[0].upper())
+                enabled.add(GROUP_BY_SECTION[b[0]].filter_key)
         self.filter_count.set_text(f"({len(enabled)}/{sum(self.cfg[b[0]]['enabled'] for b in settings.SCHEMA[1:])})")
         self.visible = results.filter_results(self.hosts, enabled, self.accessible.get_active(),
                                               show_empty=self.cfg["general"]["show_empty"])
         self.visible = results.search(self.visible, self.search.get_text())
         self.groups = results.group_by(self.visible)
-        root = Gio.ListStore(item_type=Row)
-        for g in self.groups:
-            root.append(Row(group=g))
-        self.tree = Gtk.TreeListModel.new(root, False, True, self._children)
-        # Drop the previous rows' expand handlers first: when old rows are freed they emit
-        # notify::expanded(False), which would otherwise pollute self.collapsed.
-        for row, hid in getattr(self, "_handlers", []):
-            row.disconnect(hid)
-        # autoexpand opens all rows; collapse the ones that should be closed and listen.
-        # Without a kept reference GTK drops rows and the expanded notification is lost.
-        self.rows_ref, self._handlers, i = [], [], 0
-        while i < self.tree.get_n_items():
-            branch = self.tree.get_row(i)
-            self.rows_ref.append(branch)
-            s = branch.get_item()
-            if s.group or not s.share:  # only expandable rows
-                self._handlers.append((branch, branch.connect("notify::expanded", self._expanded)))
-                if s.key() in self.collapsed:
-                    branch.set_expanded(False)  # removes the rows beneath it from the list
-            i += 1
-        # Column sorting reorders the display; the tree above keeps the expand/collapse state.
-        sort_model = Gtk.SortListModel.new(self.tree, self.row_sorter)
-        self.selection = Gtk.SingleSelection(model=sort_model, autoselect=False, can_unselect=True)
-        self.table.set_model(self.selection)
+        highlight_nfs = self.cfg["nfs"]["highlight"]
+        self._updating_tree = True
+        try:
+            changed = self.root_rows.sync(self.groups, lambda group: group[0],
+                                          lambda group: Row(group=group, highlight_nfs=highlight_nfs),
+                                          lambda row, group: row.update_group(group, highlight_nfs))
+            if changed and self.table.get_sorter().get_primary_sort_column() is not None:
+                self.row_sorter.changed(Gtk.SorterChange.DIFFERENT)
+        finally:
+            self._updating_tree = False
+        if self.collapsed:
+            self._restore_expansion()
         self.counter.set_text(f"{len(self.visible)} " + t("hosts") + ", "
                               + results.summary([s for h in self.visible for s in h.shares]))
         self._collapse_label()
@@ -334,23 +321,33 @@ class MainWindow(Gtk.ApplicationWindow):
 
     @staticmethod
     def _children(s):
-        if s.group:
-            store = Gio.ListStore(item_type=Row)
-            for h in s.group[1]:
-                store.append(Row(host=h))
-            return store
-        if s.host and not s.share:
-            store = Gio.ListStore(item_type=Row)
-            for sh in s.host.shares:
-                store.append(Row(host=s.host, share=sh))
-            return store
-        return None
+        return s.children.model if s.children is not None else None
+
+    def _restore_expansion(self):
+        self._updating_tree = True
+        try:
+            for index in range(len(self.groups)):
+                branch = self.tree.get_child_row(index)
+                row = branch.get_item()
+                branch.set_expanded(row.key() not in self.collapsed)
+                if branch.get_expanded():
+                    for pos in range(row.children.model.get_n_items()):
+                        child = branch.get_child_row(pos)
+                        child.set_expanded(child.get_item().key() not in self.collapsed)
+        finally:
+            self._updating_tree = False
 
     def _expanded(self, branch, _p):
-        s = branch.get_item()
-        if s:
-            (self.collapsed.discard if branch.get_expanded() else self.collapsed.add)(s.key())
-            self._collapse_label()
+        row = branch.get_item()
+        if self._updating_tree or row is None or branch.get_position() == Gtk.INVALID_LIST_POSITION:
+            return
+        if branch.get_expanded():
+            self.collapsed.discard(row.key())
+            if row.group and self.collapsed:
+                self._restore_expansion()
+        else:
+            self.collapsed.add(row.key())
+        self._collapse_label()
 
     def _all_groups_collapsed(self):
         return bool(self.groups) and all(("g", label) in self.collapsed for label, _ in self.groups)
@@ -383,7 +380,8 @@ class MainWindow(Gtk.ApplicationWindow):
             for _label, members in self.groups:              # fold the machines, keep subnets open
                 for h in members:
                     self.collapsed.add(("h", h.ip))
-        self.refresh()
+        self._restore_expansion()
+        self._collapse_label()
 
     def _activate_row(self, i):
         branch = self.selection.get_item(i)
@@ -605,6 +603,7 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         self.hosts, self.collapsed = hosts, set()
         self.refresh()
+        self._restore_expansion()
         self.status.set_text(t("Results loaded: ") + f"{len(hosts)} " + t("hosts") + f" ({os.path.basename(path)})")
 
     def _settings_dialog(self):

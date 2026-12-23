@@ -120,6 +120,9 @@ collapsible behind a "Protocols (n/m)" toggle.
 
 ## Scan engine — decisions
 
+`sharehunt/protocols.py` defines the port fields, TLS variants, result filters and
+probe handlers used by settings and the scan engine. Saved settings keep their existing keys.
+
 The engine was verified only on localhost (127.0.0.1); no real network was
 scanned. The tool is for authorized internal tests.
 

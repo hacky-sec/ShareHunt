@@ -4,11 +4,11 @@ from ftplib import FTP, error_perm
 from io import BytesIO
 from threading import Event
 from unittest.mock import Mock
-from urllib import request, response
+from urllib import error as urlerror, request, response
 
 import pytest
 
-from sharehunt import credentials, results, scanner, settings, targets
+from sharehunt import credentials, protocols, results, scanner, settings, targets
 
 
 def test_port_plan_covers_enabled_protocols():
@@ -113,6 +113,34 @@ def test_custom_port_prefers_tls_within_protocol(section, tls_key, service):
     assert entries == [(service, 14430, True, False)]
 
 
+@pytest.mark.parametrize("service,tls,method,extra", [
+    ("SMB", False, "_smb", ()),
+    ("FTP", True, "_ftp", (True,)),
+    ("LDAPS", True, "_ldap", (True,)),
+    ("POP3S", True, "_mail", (True, "POP3S")),
+    ("REDIS", False, "_redis", (7,)),
+    ("SNMP", False, "_snmp", ()),
+])
+def test_catalog_dispatch_passes_transport_service_and_timeout(monkeypatch, service, tls, method, extra):
+    cfg = settings.defaults()
+    cfg["db"]["timeout"] = 7
+    scan = _s(cfg)
+    expected = [results.Share("", service, "Responding", False, 15432)]
+    handler = Mock(return_value=expected)
+    monkeypatch.setattr(scan, method, handler)
+
+    assert scan._enum("192.0.2.1", service, 15432, tls) is expected
+    handler.assert_called_once_with("192.0.2.1", 15432, *extra)
+
+
+def test_catalog_covers_settings_sections_and_defined_handlers():
+    assert {section[0] for section in settings.SCHEMA[1:]} == set(protocols.GROUP_BY_SECTION)
+    for service, (group, protocol) in protocols.BY_SERVICE.items():
+        assert results.Share("", service, "Responding", False).group == group.filter_key
+        if protocol.handler:
+            assert callable(getattr(scanner.Scan, "_" + protocol.handler))
+
+
 def test_expand_turns_range_into_ip_list():
     ips, un = targets.expand(targets.parse("10.0.0.1-3"), resolve=False)
     assert ips == ["10.0.0.1", "10.0.0.2", "10.0.0.3"]
@@ -190,7 +218,7 @@ def test_nfs_output_parsed(monkeypatch):
 @pytest.mark.parametrize("output,expected", [
     (_Fake(stdout="Export list for test:\n"), "No exports"),
     (_Fake(stdout="/partial *\n", rc=1, stderr="RPC: Program not registered"), "Export query failed"),
-    (scanner.subprocess.TimeoutExpired("showmount", 5), "Export query failed"),
+    (scanner.subprocess.TimeoutExpired("showmount", 5), "Timed out"),
 ])
 def test_nfs_distinguishes_failed_query_from_empty_export_list(monkeypatch, output, expected):
     run = Mock(side_effect=output) if isinstance(output, Exception) else Mock(return_value=output)
@@ -198,6 +226,21 @@ def test_nfs_distinguishes_failed_query_from_empty_export_list(monkeypatch, outp
     monkeypatch.setattr(scanner.shutil, "which", lambda name: "/usr/sbin/showmount")
     share, = _empty_scan()._nfs("192.0.2.1", 2049)
     assert (share.name, share.access, share.accessible) == ("", expected, False)
+
+
+@pytest.mark.parametrize("service,port,helper", [("SMB", 445, "smbclient"), ("NFS", 2049, "showmount")])
+def test_missing_helper_result_names_the_program(monkeypatch, service, port, helper):
+    monkeypatch.setattr(scanner.shutil, "which", lambda _name: None)
+    share, = _empty_scan()._enum("192.0.2.1", service, port, False)
+    assert (share.access, share.title, share.accessible) == ("Missing helper", helper, False)
+    assert share.display_name == f":{port}  {helper}"
+
+
+def test_smb_listing_timeout_is_separate_from_a_failed_exit(monkeypatch):
+    monkeypatch.setattr(scanner.shutil, "which", lambda _name: "/usr/bin/smbclient")
+    monkeypatch.setattr(scanner.subprocess, "run", Mock(side_effect=scanner.subprocess.TimeoutExpired("smbclient", 5)))
+    share, = _empty_scan()._smb("192.0.2.1", 445)
+    assert share.access == "Timed out" and not share.accessible
 
 
 def _scan_of(cfg):
@@ -309,7 +352,7 @@ def test_host_returns_open_ports_in_plan_order(monkeypatch):
 
 
 def test_host_smb_tried_once_per_host(monkeypatch):
-    # 445 and 139 both open; SMB (_ONCE) must be listed only once.
+    # 445 and 139 can both respond, but the catalog specifies a single SMB listing per host.
     monkeypatch.setattr(scanner, "_tcp_open", lambda ip, port, *args, **kwargs: port in (445, 139))
     monkeypatch.setattr(scanner, "_resolve_name", lambda ip: "h")
     count = {"smb": 0}
@@ -588,7 +631,7 @@ def test_tls_failure_does_not_produce_plaintext_endpoint(monkeypatch, service, p
     context.wrap_socket.side_effect = scanner.ssl.SSLError("test handshake failure")
     monkeypatch.setattr(scanner.ssl, "_create_unverified_context", lambda: context)
     share, = _s()._enum("192.0.2.1", service, port, True)
-    assert share.tls is True and not share.accessible
+    assert share.tls is True and share.access == "Protocol error" and not share.accessible
     connection.close.assert_called_once()
 
 
@@ -599,6 +642,12 @@ def test_redis_no_password_and_password(monkeypatch):
     _mock_tcp_transport(monkeypatch, b"-NOAUTH Authentication required.\r\n")
     p = _s()._redis("192.0.2.1", 6379, 2.0)
     assert p[0].access == "Password required" and not p[0].accessible
+
+
+def test_redis_non_protocol_reply_is_not_an_authentication_result(monkeypatch):
+    _mock_tcp_transport(monkeypatch, b"<html>Authentication required</html>")
+    share, = _s()._redis("192.0.2.1", 6379, 2.0)
+    assert share.access == "Protocol error" and not share.accessible
 
 
 def test_mongo_no_password_and_auth(monkeypatch):
@@ -612,7 +661,7 @@ def test_mongo_no_password_and_auth(monkeypatch):
 
 def test_db_general_response_when_no_password_off():
     a = settings.defaults(); a["db"]["no_password"] = False
-    p = _s(a)._db("127.0.0.1", "REDIS", 6379)
+    p = _s(a)._enum("127.0.0.1", "REDIS", 6379, False)
     assert p[0].access == "Responding"
 
 
@@ -651,10 +700,11 @@ def test_snmp_response_does_not_confirm_access(monkeypatch, description):
     assert (result.access, result.accessible, result.title) == ("Responding", False, description)
 
 
-def test_snmp_empty_when_no_response(monkeypatch):
+def test_snmp_timeout_is_visible(monkeypatch):
     scan = _s()
-    monkeypatch.setattr(scan, "_snmp_get", lambda *_: None)
-    assert scan._snmp("192.0.2.1", 161) == []
+    monkeypatch.setattr(scan, "_snmp_get", Mock(side_effect=TimeoutError))
+    share, = scan._snmp("192.0.2.1", 161)
+    assert share.access == "Timed out" and not share.accessible
 
 
 def test_tftp_error_does_not_confirm_access(monkeypatch):
@@ -664,10 +714,31 @@ def test_tftp_error_does_not_confirm_access(monkeypatch):
     assert (result.access, result.accessible) == ("Responding", False)
 
 
-def test_tftp_unknown_reply_is_ignored(monkeypatch):
+def test_tftp_unknown_reply_is_a_protocol_error(monkeypatch):
     scan = _s()
     monkeypatch.setattr(scan, "_tftp_rrq", lambda *_: 99)
-    assert scan._tftp("192.0.2.1", 69) == []
+    share, = scan._tftp("192.0.2.1", 69)
+    assert share.access == "Protocol error" and not share.accessible
+
+
+def test_udp_timeout_is_logged_without_counting_the_host_as_responding(monkeypatch):
+    cfg = settings.defaults()
+    for name, value in cfg.items():
+        value["enabled"] = name == "tftp"
+    connection = Mock(spec_set=["settimeout", "sendto", "recvfrom", "close"])
+    connection.recvfrom.side_effect = TimeoutError
+    monkeypatch.setattr(scanner.socket, "socket", Mock(return_value=connection))
+    resolve = Mock()
+    monkeypatch.setattr(scanner, "_resolve_name", resolve)
+    hosts, progress = [], []
+    scan = scanner.Scan(["192.0.2.1"], cfg, None, hosts.append, lambda *args: progress.append(args), lambda _: None)
+    scan._run()
+
+    host, = hosts
+    share, = host.shares
+    assert (share.service, share.access, share.accessible) == ("TFTP", "Timed out", False)
+    assert progress == [(1, 1, 0)]
+    resolve.assert_not_called()
 
 
 @pytest.mark.parametrize("section,port,payload", [
@@ -731,6 +802,27 @@ def test_elastic_http_status_does_not_confirm_access(monkeypatch, code, expected
     _mock_http_transport(monkeypatch, code, body=b"<html>Generic HTTP response</html>")
     result, = _s()._elastic("192.0.2.1", 9200, 1)
     assert (result.access, result.accessible) == (expected, False)
+
+
+@pytest.mark.parametrize("service,port", [("HTTP", 80), ("ELASTIC", 9200), ("S3", 9000)])
+@pytest.mark.parametrize("error,access", [
+    (urlerror.URLError(TimeoutError()), "Timed out"),
+    (scanner.HTTPException("test malformed reply"), "Protocol error"),
+    (ConnectionResetError(), "Connection failed"),
+])
+def test_http_transport_failures_are_distinct(monkeypatch, service, port, error, access):
+    monkeypatch.setattr(scanner, "_target_http_opener", lambda *_: Mock(open=Mock(side_effect=error)))
+    share, = _s()._enum("192.0.2.1", service, port, False)
+    assert (share.access, share.accessible) == (access, False)
+
+
+def test_webdav_timeout_preserves_the_http_result(monkeypatch):
+    scan = _s()
+    _mock_http_transport(monkeypatch, 200)
+    monkeypatch.setattr(scan, "_webdav", Mock(side_effect=TimeoutError))
+    good, failure = scan._http("192.0.2.1", 80, False)
+    assert good.access == "HTTP 200"
+    assert (failure.access, failure.title, failure.accessible) == ("Timed out", "WebDAV", False)
 
 
 def test_http_error_page_does_not_confirm_directory_access(monkeypatch):

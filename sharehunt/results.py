@@ -4,22 +4,25 @@ import ipaddress
 import json
 import shlex
 from dataclasses import dataclass, field
+from functools import lru_cache
 from urllib.parse import quote
 
 from . import i18n
+from .protocols import BY_SERVICE, DEFAULT_PORT, GROUPS
 
 
-DEFAULT_PORT = {"SMB": 445, "NFS": 2049, "FTP": 21, "HTTP": 80, "HTTPS": 443, "RSYNC": 873, "SFTP": 22,
-                "RDP": 3389, "SMTP": 25, "SMTPS": 465, "MSSQL": 1433, "MYSQL": 3306, "POSTGRESQL": 5432, "ORACLE": 1521,
-                "MONGODB": 27017, "REDIS": 6379, "ELASTIC": 9200,
-                "ISCSI": 3260, "AFP": 548, "S3": 9000, "TFTP": 69, "LDAP": 389, "LDAPS": 636, "VNC": 5900,
-                "SNMP": 161, "TELNET": 23, "WINRM": 5985, "POP3": 110, "POP3S": 995, "IMAP": 143, "IMAPS": 993}
-DATABASES = {"MSSQL", "MYSQL", "POSTGRESQL", "ORACLE", "MONGODB", "REDIS", "ELASTIC"}
-MAIL = {"SMTP", "SMTPS", "POP3", "POP3S", "IMAP", "IMAPS"}
-# Protocols counted as a "service", not a share, and not opened via the file manager.
-SERVICES = DATABASES | MAIL | {"RDP", "VNC", "ISCSI", "LDAP", "LDAPS", "SNMP", "TELNET", "WINRM"}
-# Encrypted variant -> main filter.
-TLS_VARIANTS = {"HTTPS": "HTTP", "SMTPS": "SMTP", "POP3S": "POP3", "IMAPS": "IMAP", "LDAPS": "LDAP"}
+_FTPS_PORT = BY_SERVICE["FTP"][1].default_tls_port
+_WINRM_TLS_PORT = BY_SERVICE["WINRM"][1].default_tls_port
+_MAIL_TLS_PORTS = {protocol.default_tls_port for group in GROUPS for protocol in group.protocols
+                   if protocol.kind == "mail" and protocol.tls_service}
+
+TIMED_OUT = "Timed out"
+PROTOCOL_ERROR = "Protocol error"
+CONNECTION_FAILED = "Connection failed"
+MISSING_HELPER = "Missing helper"
+CHECK_FAILED = "Check failed"
+_FAILED_CHECKS = {TIMED_OUT, PROTOCOL_ERROR, CONNECTION_FAILED, MISSING_HELPER, CHECK_FAILED,
+                  "Export query failed", "Listing failed"}
 
 
 @dataclass
@@ -34,15 +37,24 @@ class Share:
 
     @property
     def web(self):
-        return self.service in ("HTTP", "HTTPS")
+        return self._protocol_kind == "web"
 
     @property
     def db(self):
-        return self.service in DATABASES
+        return self._protocol_kind == "db"
 
     @property
     def mail(self):
-        return self.service in MAIL
+        return self._protocol_kind == "mail"
+
+    @property
+    def _protocol_kind(self):
+        definition = BY_SERVICE.get(self.service)
+        return definition[1].kind if definition else "share"
+
+    @property
+    def failed(self):
+        return self.access in _FAILED_CHECKS
 
     @property
     def uses_tls(self):
@@ -51,24 +63,28 @@ class Share:
             return self.tls
         # Recover the transport from legacy results where possible.
         if self.service == "FTP":
-            return self.access == "Encrypted (FTPS)" or self.port == 990
-        return self.service == "WINRM" and self.port == 5986
+            return self.access == "Encrypted (FTPS)" or self.port == _FTPS_PORT
+        return self.service == "WINRM" and self.port == _WINRM_TLS_PORT
 
     @property
     def group(self):
-        """Maps the encrypted variant and every database onto the main filter."""
-        return "DB" if self.db else TLS_VARIANTS.get(self.service, self.service)
+        """Return the filter shared by the protocol family and its variants."""
+        definition = BY_SERVICE.get(self.service)
+        return definition[0].filter_key if definition else self.service
 
     @property
     def kind(self):
-        if self.service in SERVICES:
+        protocol_kind = self._protocol_kind
+        if protocol_kind in {"db", "mail", "service"}:
             return "service"
-        return "web" if self.web and not self.accessible else "share"
+        return "web" if protocol_kind == "web" and not self.accessible else "share"
 
     @property
     def display_name(self):
         if self.web or self.kind == "service":
             return f":{self.port or DEFAULT_PORT[self.service]}  {self.title or self.name}"
+        if self.failed and not self.name:
+            return f":{self.port or DEFAULT_PORT.get(self.service, '')}  {self.title}".rstrip()
         return self.name
 
 
@@ -86,6 +102,7 @@ def summary(shares):
         or f"0 {i18n.t('share')}"
 
 
+@lru_cache(maxsize=8192)
 def _ip_key(ip):
     """For sorting: valid IPv4 to a number, unresolvable values last."""
     try:
@@ -94,6 +111,7 @@ def _ip_key(ip):
         return (1, 0)
 
 
+@lru_cache(maxsize=8192)
 def subnet(ip, length=24):
     """The subnet label an IP belongs to, e.g. '10.0.0.0/24'. Returns ip if not an IP."""
     try:
@@ -119,9 +137,9 @@ def _custom_port(s):
 
 def address(h, s):
     if s.service == "FTP" and s.uses_tls:
-        return f"ftps://{h.ip}:{s.port or 990}/{quote(s.name.lstrip('/'))}"
+        return f"ftps://{h.ip}:{s.port or _FTPS_PORT}/{quote(s.name.lstrip('/'))}"
     if s.service == "WINRM":
-        scheme, default_port = ("https", 5986) if s.uses_tls else ("http", 5985)
+        scheme, default_port = ("https", _WINRM_TLS_PORT) if s.uses_tls else ("http", DEFAULT_PORT[s.service])
         return f"{scheme}://{h.ip}:{s.port or default_port}/wsman"
     if s.kind == "service":
         scheme = "http" if s.service == "ELASTIC" else s.service.lower()
@@ -138,9 +156,9 @@ def command(h, s):
     if s.kind == "service":
         ip, port = shlex.quote(h.ip), s.port or DEFAULT_PORT[s.service]
         if s.mail:
-            if s.service == "SMTP" and port != 25:
+            if s.service == "SMTP" and port != DEFAULT_PORT[s.service]:
                 return f"openssl s_client -starttls smtp -crlf -connect {ip}:{port}"
-            if s.service.endswith("S") or port in (465, 993, 995):
+            if BY_SERVICE[s.service][1].tls_service == s.service or port in _MAIL_TLS_PORTS:
                 return f"openssl s_client -crlf -connect {ip}:{port}"
             return f"nc -v {ip} {port}"
         return {"RDP": f"xfreerdp3 /v:{ip}:{port}", "MSSQL": f"sqlcmd -S {ip},{port}",
@@ -166,9 +184,9 @@ def command(h, s):
     if s.service == "AFP":
         return "gio mount " + shlex.quote(address(h, s))
     if s.service == "S3":
-        return f"aws s3 ls --no-sign-request --endpoint-url http://{shlex.quote(h.ip)}:{s.port or 9000}"
+        return f"aws s3 ls --no-sign-request --endpoint-url http://{shlex.quote(h.ip)}:{s.port or DEFAULT_PORT[s.service]}"
     if s.service == "TFTP":
-        return "tftp " + shlex.quote(h.ip) + f" {s.port or 69}"
+        return "tftp " + shlex.quote(h.ip) + f" {s.port or DEFAULT_PORT[s.service]}"
     return "ftp " + shlex.quote(h.ip) + (f" {_custom_port(s)}" if _custom_port(s) else "")
 
 

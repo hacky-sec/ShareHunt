@@ -74,6 +74,8 @@ sharehunt
 4. Use **Only accessible** to hide login pages and denied/empty results, expand a host
    to see its shares, and the row icons to open a share in the file manager, copy its
    address, or copy a ready-made command.
+   Checks that fail report a timeout, protocol error, connection failure, or missing helper.
+   An unanswered TCP discovery attempt does not create a service row.
 5. Export from the toolbar (CSV / JSON).
 
 The protocol filter row (the **Protocols (19/19)** chip) collapses by default to keep the
