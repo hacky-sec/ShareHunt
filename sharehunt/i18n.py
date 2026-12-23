@@ -45,6 +45,8 @@ _TR = {
     "Only accessible": "Sadece erişilebilir",
     "Collapse all": "Tümünü daralt",
     "Expand all": "Tümünü genişlet",
+    "Collapse machines": "Makineleri daralt",
+    "Collapse subnets": "Alt ağları daralt",
     # Columns
     "IP address / share": "IP adresi / paylaşım",
     "Name": "Ad",

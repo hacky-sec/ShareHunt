@@ -311,11 +311,20 @@ class MainWindow(Gtk.ApplicationWindow):
             (self.collapsed.discard if branch.get_expanded() else self.collapsed.add)(s.key())
             self._collapse_label()
 
-    def _all_collapsed(self):
+    def _all_groups_collapsed(self):
         return bool(self.groups) and all(("g", label) in self.collapsed for label, _ in self.groups)
 
+    def _all_hosts_collapsed(self):
+        hosts = [h for _label, members in self.groups for h in members]
+        return bool(hosts) and all(("h", h.ip) in self.collapsed for h in hosts)
+
     def _collapse_label(self):
-        self.collapse.set_label(t("Expand all") if self._all_collapsed() else t("Collapse all"))
+        if self._all_groups_collapsed():
+            self.collapse.set_label(t("Expand all"))        # next click opens everything
+        elif self._all_hosts_collapsed():
+            self.collapse.set_label(t("Collapse subnets"))  # next click folds the subnets too
+        else:
+            self.collapse.set_label(t("Collapse machines"))  # next click folds the machines
 
     def _toggle_filter(self, button):
         on = button.get_active()
@@ -323,10 +332,17 @@ class MainWindow(Gtk.ApplicationWindow):
         self.filter_arrow.set_from_icon_name("pan-down-symbolic" if on else "pan-end-symbolic")
 
     def _collapse(self, _b):
-        expand = self._all_collapsed()  # if all collapsed, open; otherwise close the groups
-        for branch in self.rows_ref:
-            if branch.get_item().group:
-                branch.set_expanded(expand)
+        # Cascade: machines -> subnets -> everything open.
+        if self._all_groups_collapsed():
+            self.collapsed = set()                           # open every level
+        elif self._all_hosts_collapsed():
+            for label, _members in self.groups:              # fold the subnets too
+                self.collapsed.add(("g", label))
+        else:
+            for _label, members in self.groups:              # fold the machines, keep subnets open
+                for h in members:
+                    self.collapsed.add(("h", h.ip))
+        self.refresh()
 
     def _activate_row(self, i):
         branch = self.selection.get_item(i)
