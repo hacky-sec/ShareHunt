@@ -47,7 +47,7 @@ without running a dozen separate commands.
 ## Install (Debian / Ubuntu)
 
 ```bash
-sudo apt install ./sharehunt_1.1.2_all.deb
+sudo apt install ./sharehunt_1.1.3_all.deb
 ```
 
 This installs the `sharehunt` command and a **ShareHunt** entry in your application menu.
@@ -74,6 +74,8 @@ sharehunt
 4. Use **Only accessible** to hide login pages and denied/empty results, expand a host
    to see its shares, and the row icons to open a share in the file manager, copy its
    address, or copy a ready-made command.
+   On a subnet row, use **Actions → Shares** to expand or collapse the results under
+   all its hosts at once. The same options are in the subnet's right-click menu.
    Checks that fail report a timeout, protocol error, connection failure, or missing helper.
    An unanswered TCP discovery attempt does not create a service row.
 5. Export from the toolbar (CSV / JSON).

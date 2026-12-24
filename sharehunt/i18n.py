@@ -57,6 +57,8 @@ _TR = {
     "Expand all": "Tümünü genişlet",
     "Collapse machines": "Makineleri daralt",
     "Collapse subnets": "Alt ağları daralt",
+    "Expand shares in this subnet": "Bu alt ağdaki paylaşımları genişlet",
+    "Collapse shares in this subnet": "Bu alt ağdaki paylaşımları daralt",
     # Columns
     "IP address / share": "IP adresi / paylaşım",
     "Name": "Ad",
@@ -64,6 +66,8 @@ _TR = {
     "Access": "Erişim",
     "Actions": "Aksiyon",
     # Row actions
+    "Shares": "Paylaşımlar",
+    "Manage shares in this subnet": "Bu alt ağdaki paylaşımları genişlet veya daralt",
     "Open in file manager": "Dosya yöneticisinde aç",
     "Copy address": "Adresi kopyala",
     "Copy command": "Komutu kopyala",

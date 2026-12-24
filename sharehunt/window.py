@@ -25,6 +25,8 @@ CSS = """
 """
 ACTIONS = (("open", "folder-open-symbolic", "Open in file manager"), ("address", "edit-copy-symbolic", "Copy address"),
            ("command", "utilities-terminal-symbolic", "Copy command"))
+SUBNET_ACTIONS = (("expand-subnet-shares", "Expand shares in this subnet", True),
+                  ("collapse-subnet-shares", "Collapse shares in this subnet", False))
 
 
 class MainWindow(Gtk.ApplicationWindow):
@@ -32,6 +34,7 @@ class MainWindow(Gtk.ApplicationWindow):
         super().__init__(application=app, title="ShareHunt", default_width=860, default_height=580)
         self.cfg, self.creds = settings.load(), Credentials()
         self.hosts, self.collapsed = [], set()
+        self._subnets_with_collapsed_shares = set()
         self.scan = None
         self.scan_preview = None
         self._scan_refresh_id = 0
@@ -46,6 +49,10 @@ class MainWindow(Gtk.ApplicationWindow):
             a = Gio.SimpleAction.new(name, None)
             a.connect("activate", lambda _a, _p, f=handler: f())
             self.add_action(a)
+        for name, _label, expanded in SUBNET_ACTIONS:
+            action = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
+            action.connect("activate", lambda _a, subnet, value=expanded: self._set_subnet_shares(subnet.get_string(), value))
+            self.add_action(action)
         for accel, name in (("<Control>o", "from_file"), ("<Control>s", "export"), ("<Control>comma", "settings"), ("F5", "scan")):
             app.set_accels_for_action("win." + name, [accel])
         self.set_title("ShareHunt")
@@ -186,12 +193,16 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _setup(self, _f, item, column):
         if column == "action":
-            content = Gtk.Box(spacing=2, halign=Gtk.Align.END)
+            content = Gtk.Box(halign=Gtk.Align.END)
+            share_buttons = Gtk.Box(spacing=2)
             for name, icon, tip in ACTIONS:
                 b = self._button(icon, t(tip))
                 b.add_css_class("flat")
                 b.connect("clicked", lambda _b, a=name: (self.selection.set_selected(item.get_position()), self.activate_action("win." + a)))
-                content.append(b)
+                share_buttons.append(b)
+            content.append(share_buttons)
+            content.append(Gtk.MenuButton(label=t("Shares"), has_frame=False,
+                                          tooltip_text=t("Manage shares in this subnet")))
         else:
             content = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
             if column == "place":
@@ -217,9 +228,16 @@ class MainWindow(Gtk.ApplicationWindow):
     def _paint_cell(self, s, item, column):
         w = item.get_child()
         if column == "action":
-            w.set_visible(s.share is not None)
+            share_buttons, subnet_button = w.get_first_child(), w.get_last_child()
+            w.set_visible(s.share is not None or s.group is not None)
+            share_buttons.set_visible(s.share is not None)
+            subnet_button.set_visible(s.group is not None)
+            subnet = s.group[0] if s.group else None
+            if subnet != getattr(subnet_button, "subnet", None):
+                subnet_button.set_menu_model(self._subnet_shares_menu(subnet) if subnet else None)
+                subnet_button.subnet = subnet
             if s.share:
-                b, tip = w.get_first_child(), self._open_label(s.share)
+                b, tip = share_buttons.get_first_child(), self._open_label(s.share)
                 b.set_visible(tip is not None)
                 b.set_tooltip_text(tip)
                 b.update_property([Gtk.AccessibleProperty.LABEL], [tip or ""])
@@ -337,11 +355,12 @@ class MainWindow(Gtk.ApplicationWindow):
     def _children(s):
         return s.children.model if s.children is not None else None
 
-    def _restore_expansion(self):
+    def _restore_expansion(self, subnet_branch=None):
+        branches = ((subnet_branch,) if subnet_branch is not None else
+                    (self.tree.get_child_row(index) for index in range(len(self.groups))))
         self._updating_tree = True
         try:
-            for index in range(len(self.groups)):
-                branch = self.tree.get_child_row(index)
+            for branch in branches:
                 row = branch.get_item()
                 branch.set_expanded(row.key() not in self.collapsed)
                 if branch.get_expanded():
@@ -358,7 +377,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if branch.get_expanded():
             self.collapsed.discard(row.key())
             if row.group and self.collapsed:
-                self._restore_expansion()
+                self._restore_expansion(branch)
         else:
             self.collapsed.add(row.key())
         self._collapse_label()
@@ -387,6 +406,7 @@ class MainWindow(Gtk.ApplicationWindow):
         # Cascade: machines -> subnets -> everything open.
         if self._all_groups_collapsed():
             self.collapsed = set()                           # open every level
+            self._subnets_with_collapsed_shares.clear()
         elif self._all_hosts_collapsed():
             for label, _members in self.groups:              # fold the subnets too
                 self.collapsed.add(("g", label))
@@ -404,15 +424,43 @@ class MainWindow(Gtk.ApplicationWindow):
         else:
             branch.set_expanded(not branch.get_expanded())
 
+    def _set_subnet_shares(self, subnet, expanded):
+        hosts = {("h", host.ip) for host in self.hosts if results.subnet(host.ip) == subnet}
+        if expanded:
+            self._subnets_with_collapsed_shares.discard(subnet)
+            self.collapsed.difference_update(hosts)
+            self.collapsed.discard(("g", subnet))
+        else:
+            self._subnets_with_collapsed_shares.add(subnet)
+            self.collapsed.update(hosts)
+        for index, (label, _members) in enumerate(self.groups):
+            if label == subnet:
+                self._restore_expansion(self.tree.get_child_row(index))
+                break
+        self._collapse_label()
+
+    @staticmethod
+    def _subnet_shares_menu(subnet):
+        menu = Gio.Menu()
+        target = GLib.Variant("s", subnet)
+        for name, label, _expanded in SUBNET_ACTIONS:
+            item = Gio.MenuItem.new(t(label), None)
+            item.set_action_and_target_value("win." + name, target)
+            menu.append_item(item)
+        return menu
+
     def _right_click(self, w, item, x, y):
-        s = item.get_item().get_item().share
-        if not s:
+        row = item.get_item().get_item()
+        if row.group:
+            menu = self._subnet_shares_menu(row.group[0])
+        elif row.share:
+            menu = Gio.Menu()
+            for name, _icon, label in ACTIONS:
+                if text := self._open_label(row.share) if name == "open" else t(label):
+                    menu.append(text, "win." + name)
+        else:
             return
         self.selection.set_selected(item.get_position())
-        menu = Gio.Menu()
-        for name, _icon, label in ACTIONS:
-            if text := self._open_label(s) if name == "open" else t(label):
-                menu.append(text, "win." + name)
         pop = Gtk.PopoverMenu.new_from_model(menu)
         pop.set_parent(w)
         r = Gdk.Rectangle()
@@ -514,6 +562,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if total:
             self._scan_has_targets = True
             self.hosts, self.collapsed = [], set()
+            self._subnets_with_collapsed_shares.clear()
             self.refresh()
             self._tail = "" if not unresolved else f" ({len(unresolved)} " + t("names unresolved") + ")"
             self._scan_progress(0, total, 0)
@@ -525,6 +574,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _scan_host(self, host):
         self.hosts.append(host)
+        if self._subnets_with_collapsed_shares and results.subnet(host.ip) in self._subnets_with_collapsed_shares:
+            self.collapsed.add(("h", host.ip))
         if not self._scan_refresh_id:
             self._scan_refresh_id = GLib.timeout_add(100, self._refresh_scan_results)
         return False
@@ -616,6 +667,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.status.set_text(t("Couldn't open results: ") + str(e))
             return
         self.hosts, self.collapsed = hosts, set()
+        self._subnets_with_collapsed_shares.clear()
         self.refresh()
         self._restore_expansion()
         self.status.set_text(t("Results loaded: ") + f"{len(hosts)} " + t("hosts") + f" ({os.path.basename(path)})")
